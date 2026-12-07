@@ -1,0 +1,8 @@
+{
+  "name": "backend-cpp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Parte del compilador de Estatic (compiler/backend en estatic_ts)",
+  "repository": "https://github.com/realprosl/backend-cpp"
+}
