@@ -925,9 +925,16 @@ const b:rc<IrBlock>=_cppLoop1Input[k];
       
 let _cppLoop58Result:string[]=[];
 const _cppLoop58Input:rc<IrInstruction>[]=b.instructions;
+const skipFuse:boolean[]=[];const fuseBinary:number[]=[];
+for(let q:number=0;q<_cppLoop58Input.length;q=q+1){skipFuse.push(false);fuseBinary.push(-1);}
 for(let _cppLoop58Index:number=0;_cppLoop58Index<_cppLoop58Input.length;_cppLoop58Index=_cppLoop58Index+1){
 const i:rc<IrInstruction>=_cppLoop58Input[_cppLoop58Index];
 this.consuming=[];
+if(skipFuse[_cppLoop58Index])continue;
+if(fuseBinary[_cppLoop58Index]>=0){
+ // #456: `s = s + x` sobre un string se emite como append en sitio (coste amortizado O(|x|)).
+ _cppLoop58Result.push(this.place(f,i.place)+".get().append("+this.operand(f,_cppLoop58Input[fuseBinary[_cppLoop58Index]],1,false)+");");continue;
+}
 if(i.result>=0&&this.inlined[i.result]!="")continue;
 // A temporary defined earlier in this straight-line block and used only here
 // can transfer its owned storage into a by-value call argument. Borrowed
@@ -938,6 +945,17 @@ if(i.op=="call"||i.op=="taskCreate")for(const value of i.operands)if(uses[value]
 let previous:number=_cppLoop58Index-1;while(previous>=0&&_cppLoop58Input[previous].op=="endBorrow")previous=previous-1;
 if(i.op=="store"&&i.operands.length==1&&uses[i.operands[0]]==1&&previous>=0&&_cppLoop58Input[previous].result==i.operands[0]){
  _cppLoop58Result.push(this.place(f,i.place)+".set(v"+numberToString(i.operands[0])+".take());");continue;
+}
+if(i.op=="load"&&i.result>=0&&uses[i.result]==1&&i.place>=0&&f.places[i.place].kind!="index"&&this.project.types[f.values[i.result]]=="string"){
+ // load s; (constantes/cargas de otros lugares); binary +; store s  =>  s.append(x)
+ let q:number=_cppLoop58Index+1;
+ while(q<_cppLoop58Input.length&&(_cppLoop58Input[q].op=="constant"||(_cppLoop58Input[q].op=="load"&&_cppLoop58Input[q].place>=0&&_cppLoop58Input[q].place!=i.place&&f.places[_cppLoop58Input[q].place].kind!="index")))q=q+1;
+ if(q+1<_cppLoop58Input.length){
+  const add:rc<IrInstruction>=_cppLoop58Input[q];const st:rc<IrInstruction>=_cppLoop58Input[q+1];
+  if(add.op=="binary"&&add.text=="+"&&add.operands.length==2&&add.operands[0]==i.result&&add.operands[1]!=i.result&&uses[add.result]==1&&this.project.types[f.values[add.operands[1]]]=="string"&&this.project.types[f.values[add.result]]=="string"&&st.op=="store"&&st.place==i.place&&st.operands.length==1&&st.operands[0]==add.result){
+   skipFuse[_cppLoop58Index]=true;skipFuse[q]=true;fuseBinary[q+1]=q;continue;
+  }
+ }
 }
 if(i.op=="load"&&i.result>=0&&uses[i.result]==1&&i.place>=0&&f.places[i.place].kind!="index"&&_cppLoop58Index+1<_cppLoop58Input.length){
  const next:rc<IrInstruction>=_cppLoop58Input[_cppLoop58Index+1];
