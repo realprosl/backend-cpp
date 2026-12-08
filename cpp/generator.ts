@@ -1340,8 +1340,10 @@ return `ets_concat_vec<${E}>({${_cppLoop38Result.join(",")}})`;}
 }
 
   // #dlexport: tipos que cruzan la frontera de una librería dinámica (ABI "ets-dl-1", texto).
-  dlScalar(id:number):boolean{return ["string","boolean","number","f64","f32","i8","i16","i32","i64","u8","u16","u32","u64"].includes(this.project.types[id]);}
-  dlReturn(id:number):boolean{const t:string=this.project.types[id];if(t=="void"||this.dlScalar(id))return true;if(!t.startsWith("Result<")||!t.endsWith(",string>"))return false;const inner:string=t.substring(7,t.length-8);return inner=="void"||["string","boolean","number","f64","f32","i8","i16","i32","i64","u8","u16","u32","u64"].includes(inner);}
+  dlElement(t:string):boolean{return ["string","boolean","number","f64","f32","i8","i16","i32","i64","u8","u16","u32","u64"].includes(t);}
+  // Un escalar o una lista de escalares (T[]): la lista viaja como texto con longitud delante de cada elemento.
+  dlScalar(id:number):boolean{const t:string=this.project.types[id];return this.dlElement(t)||(t.endsWith("[]")&&this.dlElement(t.substring(0,t.length-2)));}
+  dlReturn(id:number):boolean{const t:string=this.project.types[id];if(t=="void"||this.dlScalar(id))return true;if(!t.startsWith("Result<")||!t.endsWith(",string>"))return false;const inner:string=t.substring(7,t.length-8);return inner=="void"||this.dlElement(inner)||(inner.endsWith("[]")&&this.dlElement(inner.substring(0,inner.length-2)));}
   // Una función C por cada @dlexport: int nombre(int argc,const char* const* argv,char** result,char** error).
   // 0 = bien (result: texto reservado con malloc), 1 = error (error: texto). Se libera con ets_dl_free.
   dlWrappers():string{
@@ -1382,8 +1384,8 @@ return `ets_concat_vec<${E}>({${_cppLoop38Result.join(",")}})`;}
      if(this.dlExports.includes(k))continue;
      if(this.dlNames.includes(a.arguments[0]))this.fail("@dlexport: símbolo duplicado "+a.arguments[0],a.source);
      if(f.asynchronous||f.captureTypes.length!=0)this.fail("@dlexport requiere una función síncrona y sin capturas",a.source);
-     for(const p of f.parameterTypes)if(!this.dlScalar(p))this.fail("@dlexport: los parámetros solo pueden ser string, number o boolean",a.source);
-     if(!this.dlReturn(f.returns))this.fail("@dlexport: el resultado solo puede ser void, string, number, boolean o un Result de ellos",a.source);
+     for(const p of f.parameterTypes)if(!this.dlScalar(p))this.fail("@dlexport: los parámetros solo pueden ser string, number, boolean o listas de ellos (T[])",a.source);
+     if(!this.dlReturn(f.returns))this.fail("@dlexport: el resultado solo puede ser void, string, number, boolean, listas de ellos (T[]) o un Result de ellos",a.source);
      this.dlExports.push(k);this.dlNames.push(a.arguments[0]);
     }
     if(!found)this.fail("@dlexport: no se encuentra la función",a.source);
