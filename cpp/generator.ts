@@ -418,6 +418,55 @@ const branches=_cppLoop5Result.join("");
     if(value<this.inlined.length&&this.inlined[value]!="")return this.inlined[value];
     return `v${value}.${consume&&(this.shape(typeId).resource||this.consuming.includes(value))?"take":"get"}()`;
   }
+  closureExpression(f:constRef<IrFunction>,i:constRef<IrInstruction>):string {
+        const target=this.project.functions[i.callee];
+let _cppLoop34Result:string[]=[];
+const _cppLoop34Input:number[]=target.parameterTypes;
+for(let k:number=0;k<_cppLoop34Input.length;k=k+1){
+const t:number=_cppLoop34Input[k];
+_cppLoop34Result.push(`${this.parameterType(t)} x${k}`);continue;
+}
+let args=_cppLoop34Result.join(",");
+        
+let _cppLoop63Result:string[]=[];
+const _cppLoop63Input:number[]=i.operands;
+for(let k:number=0;k<_cppLoop63Input.length;k=k+1){
+const _:number=_cppLoop63Input[k];
+_cppLoop63Result.push(`c${k}=${this.operand(f,i,k)}`);continue;
+}
+const captures=_cppLoop63Result.join(",");
+        // Un parámetro prestado ya es una referencia: reenviarlo con
+        // `std::move` la degradaría a un rvalue que no enlaza con `T&`.
+        
+let _cppLoop19Result:string[]=[];
+const _cppLoop19Input:number[]=target.parameterTypes;
+for(let k:number=0;k<_cppLoop19Input.length;k=k+1){
+const t:number=_cppLoop19Input[k];
+_cppLoop19Result.push(["ref","constRef"].includes(this.shape(t).kind)?`x${k}`:`std::move(x${k})`);continue;
+}
+const forwarded=_cppLoop19Result;
+        {
+let _cppLoop61Result:string[]=[];
+const _cppLoop61Input:number[]=target.captureTypes;
+for(let k:number=0;k<_cppLoop61Input.length;k=k+1){
+const _:number=_cppLoop61Input[k];
+_cppLoop61Result.push(`c${k}`);continue;
+}
+return `[${captures}](${args})mutable->${this.cppTypeId(target.returns)}{${this.project.types[target.returns]=="void"?"":"return "}${this.functionName(i.callee)}(${[..._cppLoop61Result,...forwarded].join(",")});}`;}
+        return "";
+  }
+  // Lambda de un callback escrito en el sitio, sin pasar por el std::function
+  // del Slot: así g++ la puede integrar en el bucle del método (#458). Solo si
+  // sus capturas se pueden volver a leer (ni recursos ni valores consumidos);
+  // si no, "".
+  directCallback(f:constRef<IrFunction>,value:number):string {
+    for(const b of f.blocks)for(const i of b.instructions){
+      if(i.op!="closure"||i.result!=value)continue;
+      for(const captured of i.operands)if(this.shape(f.values[captured]).resource||this.consuming.includes(captured))return "";
+      return this.closureExpression(f,i);
+    }
+    return "";
+  }
   callback(f:constRef<IrFunction>,i:constRef<IrInstruction>,k:number):string {
     const id=f.values[i.operands[k]];const  s=this.shape(id);let  args=s.arguments.slice(0,-1);
     {
@@ -434,7 +483,8 @@ for(let n:number=0;n<_cppLoop68Input.length;n=n+1){
 const _:number=_cppLoop68Input[n];
 _cppLoop68Result.push(`auto&& x${n}`);continue;
 }
-return `[fn=${this.operand(f,i,k,false)}](${_cppLoop68Result.join(",")})->${this.cppTypeId(s.arguments[s.arguments.length-1])}{${this.project.types[s.arguments[s.arguments.length-1]]=="void"?"":"return "}fn(${_cppLoop23Result.join(",")});}`;}}
+const direct:string=this.directCallback(f,i.operands[k]);
+return `[fn=${direct!=""?direct:this.operand(f,i,k,false)}](${_cppLoop68Result.join(",")})${direct!=""?"mutable":""}->${this.cppTypeId(s.arguments[s.arguments.length-1])}{${this.project.types[s.arguments[s.arguments.length-1]]=="void"?"":"return "}fn(${_cppLoop23Result.join(",")});}`;}}
   }
   instruction(f:constRef<IrFunction>,i:constRef<IrInstruction>,block:number):string {
     const  T=i.typeId>=0?this.cppTypeId(i.typeId):"void";
@@ -562,42 +612,7 @@ let  fields=_cppLoop30Result;
       case "extractIndex": value=(["tuple","pack"].includes(this.shape(f.values[i.operands[0]]).kind)?`std::get<${this.constantIndex(f,i.operands[1])}>(${this.operand(f,i,0)})`:`(${this.operand(f,i,0)}).at(static_cast<std::size_t>(${this.operand(f,i,1)}))`);break;
       case "typeTag": {const id=this.inner(i.signature);const  name=this.project.types[id];value=this.literal(this.numeric(id)?"number":["string","boolean","symbol","bigint"].includes(name)?name:name=="void"?"undefined":"object",i.typeId);break;}
       case "typeTest": {const id=this.inner(f.values[i.operands[0]]);value=(sumKinds.includes(this.shape(id).kind)?`(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}.data.index()==${arrayIndex(this.choices(id),i.signature)})`:id==i.signature?"true":"false");break;}
-      case "closure": {
-        const target=this.project.functions[i.callee];
-let _cppLoop34Result:string[]=[];
-const _cppLoop34Input:number[]=target.parameterTypes;
-for(let k:number=0;k<_cppLoop34Input.length;k=k+1){
-const t:number=_cppLoop34Input[k];
-_cppLoop34Result.push(`${this.parameterType(t)} x${k}`);continue;
-}
-let args=_cppLoop34Result.join(",");
-        
-let _cppLoop63Result:string[]=[];
-const _cppLoop63Input:number[]=i.operands;
-for(let k:number=0;k<_cppLoop63Input.length;k=k+1){
-const _:number=_cppLoop63Input[k];
-_cppLoop63Result.push(`c${k}=${this.operand(f,i,k)}`);continue;
-}
-const captures=_cppLoop63Result.join(",");
-        // Un parámetro prestado ya es una referencia: reenviarlo con
-        // `std::move` la degradaría a un rvalue que no enlaza con `T&`.
-        
-let _cppLoop19Result:string[]=[];
-const _cppLoop19Input:number[]=target.parameterTypes;
-for(let k:number=0;k<_cppLoop19Input.length;k=k+1){
-const t:number=_cppLoop19Input[k];
-_cppLoop19Result.push(["ref","constRef"].includes(this.shape(t).kind)?`x${k}`:`std::move(x${k})`);continue;
-}
-const forwarded=_cppLoop19Result;
-        {
-let _cppLoop61Result:string[]=[];
-const _cppLoop61Input:number[]=target.captureTypes;
-for(let k:number=0;k<_cppLoop61Input.length;k=k+1){
-const _:number=_cppLoop61Input[k];
-_cppLoop61Result.push(`c${k}`);continue;
-}
-value=`[${captures}](${args})mutable->${this.cppTypeId(target.returns)}{${this.project.types[target.returns]=="void"?"":"return "}${this.functionName(i.callee)}(${[..._cppLoop61Result,...forwarded].join(",")});}`;}break;
-      }
+      case "closure": value=this.closureExpression(f,i);break;
       case "call": case "taskCreate": {
         const target=this.project.functions[i.callee];
         {
