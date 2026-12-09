@@ -2,6 +2,7 @@ import {IrProject,IrType,IrFunction,IrInstruction,IrSource,IrDispatch,IrAnnotati
 import { exitProcess } from "estatic:process/args";
 import {cppType,asyncCallee,globalCalls,asyncCalls,stringMethods,terminalMethods,objectMethod} from "./tables";
 import {contentHash} from "../../platform/index";
+import {planRangeLoops,placeKey,RangeLoop,RangeTypes} from "./ranges";
 import {quoteCpp,integerIndex,uniqueStrings,parseNumber,numericBase,validNumber,validCppSymbol,validHeader,binaryHelper,arrayIndex,inspectString} from "./support";
 export class RuntimeBackends {
  libuv:boolean;curl:boolean;tls:boolean;ioUring:boolean;
@@ -58,6 +59,7 @@ export class IrCppGenerator {
   processIo:boolean;
   project:IrProject;
   // inlined[v]: expresión C++ que sustituye al temporal v ("" si se materializa).
+  rangeLoops:RangeLoop[];rangeSafe:number[];rangeKinds:RangeTypes;rangeFast:number;rangeTypes:boolean;
   inlined:string[];consuming:number[];cppGenerators:number[];shared:boolean;dlExports:number[];dlNames:string[];layoutDone:number[];layoutActive:number[];layoutOutput:string[];
   // Nombres C++ estables (#192): función, tipo y global se nombran por su
   // identidad (symbolId, firma, sustituciones) y no por su posición en el
@@ -67,7 +69,7 @@ export class IrCppGenerator {
   // Paso 3b: carpetas de librerías y, para separarlas, qué cabeceras usó cada
   // tipo emitido (layoutIds/layoutHeaders, paralelos a layoutOutput) y cada función.
   libraryRoots:string[];layoutIds:number[];layoutHeaders:string[][];functionHeaders:string[][];
-  constructor(project: IrProject) { this.project=project;this.headers=new HeaderSet();this.links=[];this.backends=new RuntimeBackends();this.processIo=false;this.inlined=[];this.consuming=[];this.cppGenerators=[];this.shared=false;this.dlExports=[];this.dlNames=[];this.layoutDone=[];this.layoutActive=[];this.layoutOutput=[];this.functionNames=[];this.typeNames=[];this.globalNames=[];this.usedNames = new Map<string,number>(); this.stableIds = new Map<string,string>();this.libraryRoots=[];this.layoutIds=[];this.layoutHeaders=[];this.functionHeaders=[];this.assignNames(); }
+  constructor(project: IrProject) { this.project=project;this.headers=new HeaderSet();this.links=[];this.backends=new RuntimeBackends();this.processIo=false;this.inlined=[];this.consuming=[];this.rangeLoops=[];this.rangeSafe=[];this.rangeKinds=new RangeTypes();this.rangeFast=-1;this.rangeTypes=false;this.cppGenerators=[];this.shared=false;this.dlExports=[];this.dlNames=[];this.layoutDone=[];this.layoutActive=[];this.layoutOutput=[];this.functionNames=[];this.typeNames=[];this.globalNames=[];this.usedNames = new Map<string,number>(); this.stableIds = new Map<string,string>();this.libraryRoots=[];this.layoutIds=[];this.layoutHeaders=[];this.functionHeaders=[];this.assignNames(); }
   // Los tipos del IR nombran las clases por su sid ("#123"), que cambia en
   // cuanto se añade una declaración en cualquier módulo. Para que los nombres
   // C++ (y con ellos las unidades y la caché de objetos) no cambien por un
@@ -402,6 +404,7 @@ const branches=_cppLoop5Result.join("");
       const s=this.shape(parent.typeId);
       if(["tuple","pack"].includes(s.kind))return `ets::ir::view(std::get<${this.constantIndex(f,p.index)}>(${raw}))`;
       if(this.project.types[parent.typeId]=="string")return this.fail("Los índices de string requieren una lectura, no un place escribible",p.source);
+      if(this.rangeFast>=0&&id<this.rangeSafe.length&&this.rangeSafe[id]==this.rangeFast)return `ets::ir::view(ets::ir::raw_item(${raw},v${p.index}.get()))`;
       return `ets::ir::view(ets::ir::item(${raw},v${p.index}.get())${s.kind=="array"&&this.project.types[s.arguments[0]]=="boolean"?".value":""})`;
     }
     return this.fail(`Place C++ desconocido: ${p.kind}`,p.source);
@@ -858,12 +861,61 @@ const matches=_cppLoop15Result;
       for(let previous:number=at-1;previous>=0;previous=previous-1){
         const before:rc<IrInstruction>=f.blocks[b].instructions[previous];
         if(before.op=="endBorrow"||(before.result>=0&&this.inlined[before.result]!=""&&before.op!="load"))continue;
-        if(before.op!="load"||before.result<0||uses[before.result]!=1||!i.operands.includes(before.result)||before.place<0||this.inlined[before.result]!="")break;
+        if(before.op!="load"||before.result<0||uses[before.result]!=1||!i.operands.includes(before.result)||before.place<0||this.inlined[before.result]!=""||(before.place<this.rangeSafe.length&&this.rangeSafe[before.place]>=0))break;
         if(!this.literalElement(before.typeId))break;
         if(f.places[before.place].kind=="index"&&this.project.types[f.places[f.places[before.place].base].typeId]=="string")break;
         this.inlined[before.result]=this.place(f,before.place)+".get()";
       }
     }
+  }
+  // #472: bucles contados con la comprobación de rango hecha una sola vez (ranges.ts).
+  planRanges(f:constRef<IrFunction>):void{
+    this.rangeLoops=[];this.rangeSafe=[];
+    for(let k:number=0;k<f.places.length;k=k+1)this.rangeSafe.push(-1);
+    if(!this.rangeTypes){
+      this.rangeTypes=true;
+      for(let t:number=0;t<this.project.types.length;t=t+1){
+        const s=this.shape(t);
+        this.rangeKinds.int64.push(this.project.types[t]=="i64");
+        this.rangeKinds.array.push(s.kind=="array"&&this.project.types[s.arguments[0]]!="boolean");
+        this.rangeKinds.scalar.push(this.numeric(t)||this.project.types[t]=="boolean");
+      }
+    }
+    this.rangeLoops=planRangeLoops(f,this.rangeKinds);
+    for(let n:number=0;n<this.rangeLoops.length;n=n+1)for(const place of this.rangeLoops[n].accesses)this.rangeSafe[place]=n;
+  }
+  // Salto de `from` a `to`; si `to` es el encabezado de un bucle planificado y `from` está fuera de él, calcula antes la guarda.
+  rangeJump(f:constRef<IrFunction>,from:number,to:number):string{
+    for(let n:number=0;n<this.rangeLoops.length;n=n+1){
+      const loop:RangeLoop=this.rangeLoops[n];
+      if(!loop.blocks.includes(to)||!loop.blocks.includes(from)&&loop.header!=to)continue;
+      // Copia rápida: los saltos dentro del bucle van a la copia.
+      if(this.rangeFast==n)return `goto b${to}f${numberToString(n)};`;
+      if(loop.blocks.includes(from))continue;
+      return `{${this.rangeGuard(f,loop,n)}if(ets_ok&&ets_in)goto b${to}f${numberToString(n)};goto b${to};}`;
+    }
+    return `goto b${to};`;
+  }
+  rangeExpr(f:constRef<IrFunction>,loop:RangeLoop,value:number,counter:string):string{
+    const i:rc<IrInstruction>=f.blocks[loop.defBlock[value]].instructions[loop.defAt[value]];
+    if(i.op=="constant")return `INT64_C(${i.text})`;
+    if(i.op=="load")return placeKey(f.places[i.place],i.place)==loop.counter?counter:this.place(f,i.place)+".get()";
+    const helper:string=i.text=="+"?"xadd":i.text=="-"?"xsub":"xmul";
+    return `ets::ir::${helper}(ets_ok,${this.rangeExpr(f,loop,i.operands[0],counter)},${this.rangeExpr(f,loop,i.operands[1],counter)})`;
+  }
+  rangeGuard(f:constRef<IrFunction>,loop:RangeLoop,n:number):string{
+    let jPlace:number=-1;
+    for(const i of f.blocks[loop.header].instructions)if(i.op=="load"&&i.place>=0&&placeKey(f.places[i.place],i.place)==loop.counter)jPlace=i.place;
+    let text:string=`bool ets_ok=true;bool ets_in=true;const int64_t ets_j0=${this.place(f,jPlace)}.get();const int64_t ets_jn=${this.rangeExpr(f,loop,loop.bound,"0")};if(ets_j0<ets_jn){const int64_t ets_jh=ets_jn-1;`;
+    let done:string[]=[];
+    for(const place of loop.accesses){
+      const p:rc<IrPlace>=f.places[place];
+      const array:string=this.place(f,p.base)+".get()";
+      const lo:string=this.rangeExpr(f,loop,p.index,"ets_j0");const hi:string=this.rangeExpr(f,loop,p.index,"ets_jh");
+      const key:string=array+"|"+lo+"|"+hi;if(done.includes(key))continue;done.push(key);
+      text+=`{const int64_t lo=${lo};const int64_t hi=${hi};ets_in=ets_in&&ets::ir::in_range(lo,hi,(${array}).size());}`;
+    }
+    return text+"}";
   }
   literalElement(id:number):boolean{const kind:string=this.shape(id).kind;return this.plainType(id)||kind=="enum";}
   functionBody(f:constRef<IrFunction>,index:number):string {
@@ -924,6 +976,7 @@ const initialize=_cppLoop4Result;
     }
     for(const place of f.places)if(place.index>=0)uses[place.index]+=1;
     for(const value of f.frameValues)uses[value]+=1;
+    this.planRanges(f);
     this.planInlining(f,uses,definitionBlocks,definitionPositions);
 let _cppLoop35Result:string[]=[];
 const _cppLoop35Input:number[]=f.values;
@@ -934,7 +987,12 @@ if(this.inlined[k]=="")_cppLoop35Result.push(`ets::ir::Slot<${this.cppTypeId(t)}
 let values=_cppLoop35Result;
 let _cppLoop1Result:string[]=[];
 const _cppLoop1Input:rc<IrBlock>[]=f.blocks;
-for(let k:number=0;k<_cppLoop1Input.length;k=k+1){
+// #472: tras los bloques normales, una copia de cada bucle con los accesos sin comprobación (rangeFast).
+let emitBlocks:number[]=[];let emitMode:number[]=[];
+for(let k:number=0;k<_cppLoop1Input.length;k=k+1){emitBlocks.push(k);emitMode.push(-1);}
+for(let n:number=0;n<this.rangeLoops.length;n=n+1)for(const k of this.rangeLoops[n].blocks){emitBlocks.push(k);emitMode.push(n);}
+for(let q:number=0;q<emitBlocks.length;q=q+1){
+const k:number=emitBlocks[q];this.rangeFast=emitMode[q];
 const b:rc<IrBlock>=_cppLoop1Input[k];
 
       
@@ -984,8 +1042,8 @@ _cppLoop58Result.push(this.instruction(f,i,k));continue;
 }
 let lines=_cppLoop58Result;const ret=f.asynchronous||f.generator?"co_return":"return";
       switch(b.terminator) {
-        case "jump":lines.push(`goto b${b.targets[0]};`);break;
-        case "branch":lines.push(`if(v${b.value}.get())goto b${b.targets[0]};else goto b${b.targets[1]};`);break;
+        case "jump":lines.push(this.rangeJump(f,k,b.targets[0]));break;
+        case "branch":lines.push(`if(v${b.value}.get())${this.rangeJump(f,k,b.targets[0])}else ${this.rangeJump(f,k,b.targets[1])}`);break;
         case "return":lines.push(`${ret}${b.value<0?"":` v${b.value}.${this.shape(f.values[b.value]).resource?"take":"get"}()`};`);break;
         case "suspend": {
           const result=this.shape(f.values[b.value]).arguments[0];
@@ -996,12 +1054,13 @@ let lines=_cppLoop58Result;const ret=f.asynchronous||f.generator?"co_return":"re
         case "trap":case "unreachable":lines.push("std::abort();");break;
         default:this.fail(`Terminador sin soporte: ${b.terminator}`,b.source);
       }
-      _cppLoop1Result.push(`b${k}:
+      _cppLoop1Result.push(`b${k}${this.rangeFast>=0?"f"+numberToString(this.rangeFast):""}:
 ${lines.join("\n")}`);continue;
     
 }
+this.rangeFast=-1;
 const blocks=_cppLoop1Result;
-    return `${this.signature(f,index)} {
+    return `${this.rangeLoops.length>0?"ETS_VECTORIZE ":""}${this.signature(f,index)} {
 ${[...locals,...values,...awaited,...initialize,"goto b0;",...blocks].join("\n")}
 }`;
   }
