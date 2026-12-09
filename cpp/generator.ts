@@ -402,7 +402,7 @@ const branches=_cppLoop5Result.join("");
       const s=this.shape(parent.typeId);
       if(["tuple","pack"].includes(s.kind))return `ets::ir::view(std::get<${this.constantIndex(f,p.index)}>(${raw}))`;
       if(this.project.types[parent.typeId]=="string")return this.fail("Los índices de string requieren una lectura, no un place escribible",p.source);
-      return `ets::ir::view((${raw}).at(ets::ir::subscript(v${p.index}.get()))${s.kind=="array"&&this.project.types[s.arguments[0]]=="boolean"?".value":""})`;
+      return `ets::ir::view(ets::ir::item(${raw},v${p.index}.get())${s.kind=="array"&&this.project.types[s.arguments[0]]=="boolean"?".value":""})`;
     }
     return this.fail(`Place C++ desconocido: ${p.kind}`,p.source);
   }
@@ -609,7 +609,7 @@ let  fields=_cppLoop30Result;
         else if(i.text=="kind")value=(shape.kind=="Optional"?`std::string((${input}).isPresent()?"Some":"None")`:`std::string((${input}).isOk()?"Ok":"Err")`);
         break;
       }
-      case "extractIndex": value=(["tuple","pack"].includes(this.shape(f.values[i.operands[0]]).kind)?`std::get<${this.constantIndex(f,i.operands[1])}>(${this.operand(f,i,0)})`:`(${this.operand(f,i,0)}).at(ets::ir::subscript(${this.operand(f,i,1)}))`);break;
+      case "extractIndex": value=(["tuple","pack"].includes(this.shape(f.values[i.operands[0]]).kind)?`std::get<${this.constantIndex(f,i.operands[1])}>(${this.operand(f,i,0)})`:`ets::ir::item(${this.operand(f,i,0)},${this.operand(f,i,1)})`);break;
       case "typeTag": {const id=this.inner(i.signature);const  name=this.project.types[id];value=this.literal(this.numeric(id)?"number":["string","boolean","symbol","bigint"].includes(name)?name:name=="void"?"undefined":"object",i.typeId);break;}
       case "typeTest": {const id=this.inner(f.values[i.operands[0]]);value=(sumKinds.includes(this.shape(id).kind)?`(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}.data.index()==${arrayIndex(this.choices(id),i.signature)})`:id==i.signature?"true":"false");break;}
       case "closure": value=this.closureExpression(f,i);break;
