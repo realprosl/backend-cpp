@@ -534,6 +534,7 @@ return [..._cppLoop67Result,..._cppLoop28Result].join("\n");}}
       case "binary": {
         
         if(i.text=="**"&&this.project.types[i.typeId]=="bigint")value=`ets::bigint_pow(${this.operand(f,i,0)},${this.operand(f,i,1)})`;
+        else if(i.names.length==1&&i.names[0]=="saturating"&&this.project.types[i.typeId]=="i64"&&(i.text=="+"||i.text=="-"||i.text=="*"))value=`ets::ir::sat_${binaryHelper(i.text)}(${this.operand(f,i,0)},${this.operand(f,i,1)})`;
         else if(binaryHelper(i.text)!=""&&this.numeric(i.typeId))value=`ets::ir::${binaryHelper(i.text)}<${T}>(${this.operand(f,i,0)},${this.operand(f,i,1)})`;
         else if(["&","|","^"].includes(i.text))value=`static_cast<${T}>(static_cast<std::int64_t>(${this.operand(f,i,0)})${i.text}static_cast<std::int64_t>(${this.operand(f,i,1)}))`;
         else value=`(${this.operand(f,i,0)} ${i.text} ${this.operand(f,i,1)})`;break;
