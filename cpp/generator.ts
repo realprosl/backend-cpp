@@ -1408,7 +1408,7 @@ const _:number=_cppLoop38Input[k];
 _cppLoop38Result.push(this.deref(this.operand(f,i,k),f.values[i.operands[k]]));continue;
 }
 return `ets_concat_vec<${E}>({${_cppLoop38Result.join(",")}})`;}
-    if(method=="sort")return i.operands.length==1?`([&](){std::sort((${receiver}).begin(),(${receiver}).end());return ${this.shape(i.typeId).resource?`std::move(${receiver})`:receiver};}())`:`ets_sort_vec(${receiver},${this.callback(f,i,i.operands.length-1)})`;
+    if(method=="sort")return i.operands.length==1?`([&](){ets_sort_default(${receiver});return ${this.shape(i.typeId).resource?`std::move(${receiver})`:receiver};}())`:`ets_sort_vec(${receiver},${this.callback(f,i,i.operands.length-1)})`;
   }
   return this.fail(`Capacidad runtime no implementada: ${c.capability}`,i.source);
 }
