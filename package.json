@@ -1,6 +1,6 @@
 {
   "name": "backend-cpp",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "private": true,
   "type": "module",
   "description": "Parte del compilador de Estatic (compiler/backend en estatic_ts)",
