@@ -1202,6 +1202,7 @@ _cppLoop66Result.push(this.runtimeArgument(f,i,k));continue;
 let  T=this.cppTypeId(i.typeId);
   // #241: ets::bytes::NOMBRE<R>(argumentos), con R el tipo del resultado.
   // #244: w.deref(): el rc si el objeto sigue vivo.
+  if(c.name=="worker.data"){this.headers.add("runtime/lib/worker_threads.hpp");this.backends.libuv=true;return `ets_worker_lib::initialData<${this.cppTypeId(i.typeId)}>()`;}
   if(c.name=="numeric.unsignedShiftRight")return `ets::unsignedShiftRight(${this.runtimeArguments(f,i)})`;
   if(c.name=="AsyncGenerator.step"){this.headers.add("runtime/ets_async_generator.hpp");return `ets::async_generator_next(${this.runtimeArguments(f,i)})`;}
   // #240: g.next(v?) y r.done / r.value.
@@ -1543,7 +1544,7 @@ if(i.op!="load"||i.result!=b.value||i.result<0||i.result>=f.values.length||f.val
     // modifica `this` da IR_INVALID (#195).
     for(const k of own){const fn:rc<IrFunction>=this.project.functions[k];const text:string=this.signature(fn,k);prototypes.push(text+";");}
     for(const k of callees)if(!own.includes(k)){const fn:rc<IrFunction>=this.project.functions[k];const text:string=this.signature(fn,k);prototypes.push(text+";");}
-    let externs:string[]=[];for(const g of globalsUsed)externs.push(`extern ets::ir::Slot<${this.cppTypeId(this.project.globals[g].typeId)}> ${this.globalName(g)};`);
+    let externs:string[]=[];for(const g of globalsUsed)externs.push(`extern ${this.threadLocal()}ets::ir::Slot<${this.cppTypeId(this.project.globals[g].typeId)}> ${this.globalName(g)};`);
     for(let k:number=mark;k<this.headers.log.length;k=k+1)if(!used.includes(this.headers.log[k]))used.push(this.headers.log[k]);
     let typeNames:string[]=[];let typeTexts:string[]=[];
     for(let k:number=0;k<this.layoutIds.length;k=k+1)if(seen.has(this.layoutIds[k])){for(const h of this.layoutHeaders[k])if(!used.includes(h))used.push(h);typeNames.push(this.typeName(this.layoutIds[k]));typeTexts.push(this.layoutOutput[k]);}
@@ -1560,6 +1561,15 @@ if(i.op!="load"||i.result!=b.value||i.result<0||i.result>=f.values.length||f.val
     // su objeto (precompilado al instalar) sirva a cualquier proyecto.
     forward.sort();printerDecls.sort();printerDefs.sort();externs.sort();prototypes.sort();
     return ["#pragma once",...lead,...includes,...forward,...printerDecls,...types,...printerDefs,...externs,...prototypes,""].join("\n");
+  }
+  // Con workers (#445) cada hilo tiene sus propias variables de módulo.
+  threadLocal():string{return this.project.workers.length>0?"thread_local ":"";}
+  threadCalls(order:number[]):string{let calls:string[]=[];for(const id of order)calls.push(this.project.functions[id].asynchronous?`if(!ets_worker_lib::await(${this.functionName(id)}()))return;`:`${this.functionName(id)}();`);return calls.join("");}
+  // Los módulos de cada worker, por su número en new Worker("estatic:worker:N").
+  workerProgram():string{
+    let cases:string[]=[];for(let w:number=0;w<this.project.workers.length;w=w+1)cases.push(`case ${w}:${this.threadCalls(this.project.workers[w].initializationOrder)}break;`);
+    let ends:string[]=[];for(let w:number=0;w<this.project.workers.length;w=w+1)ends.push(`case ${w}:${this.threadCalls(this.project.workers[w].finalizationOrder)}break;`);
+    return `static void ets_worker_program(int worker){switch(worker){${cases.join("")}}}\nstatic void ets_worker_finish(int worker){switch(worker){${ends.join("")}}}\n`;
   }
   generate():IrCppResult {
     this.validateAnnotations();
@@ -1602,7 +1612,7 @@ let _cppLoop26Result:string[]=[];
 const _cppLoop26Input:rc<IrPlace>[]=this.project.globals;
 for(let k:number=0;k<_cppLoop26Input.length;k=k+1){
 const p:rc<IrPlace>=_cppLoop26Input[k];
-_cppLoop26Result.push(`ets::ir::Slot<${this.cppTypeId(p.typeId)}> ${this.globalName(k)};`);continue;
+_cppLoop26Result.push(`${this.threadLocal()}ets::ir::Slot<${this.cppTypeId(p.typeId)}> ${this.globalName(k)};`);continue;
 }
 const globals=_cppLoop26Result;
     
@@ -1629,7 +1639,10 @@ _cppLoop72Result.push(this.project.functions[id].asynchronous?`ets::syncWait(${t
 }
 // #430: el cuerpo corre con ets_run_main, en un hilo con pila grande.
 if(this.shared&&this.dlExports.length==0)this.fail("--shared necesita al menos una función con @dlexport");
-const main=this.shared?`__attribute__((constructor)) static void ets_dl_load(){${_cppLoop71Result.join("")}}\n__attribute__((destructor)) static void ets_dl_unload(){${_cppLoop72Result.join("")}}\n${this.dlWrappers()}`:`static int ets_program(){${_cppLoop71Result.join("")}${this.backends.libuv?"ets::defaultEventLoop.drainDetached();":""}${_cppLoop20Result?"ets::defaultEventLoop.runTimers();":""}${_cppLoop72Result.join("")}${this.processIo?"ets::runProcessIo();":""}return 0;}\nint main(int argc,char** argv){ets_argc=argc;ets_argv=argv;return ets_run_main(ets_program);}`;
+if(this.shared&&this.project.workers.length>0)this.fail("--shared no admite new Worker");
+if(this.project.workers.length>0)this.backends.libuv=true;
+const workers:boolean=this.project.workers.length>0;
+const main=this.shared?`__attribute__((constructor)) static void ets_dl_load(){${_cppLoop71Result.join("")}}\n__attribute__((destructor)) static void ets_dl_unload(){${_cppLoop72Result.join("")}}\n${this.dlWrappers()}`:`${workers?this.workerProgram():""}static int ets_program(){${workers?"ets_worker_lib::program=&ets_worker_program;ets_worker_lib::finalize=&ets_worker_finish;":""}${_cppLoop71Result.join("")}${workers?"ets::workers::runUntilIdle();":`${this.backends.libuv?"ets::defaultEventLoop.drainDetached();":""}${_cppLoop20Result?"ets::defaultEventLoop.runTimers();":""}`}${_cppLoop72Result.join("")}${this.processIo?"ets::runProcessIo();":""}${workers?"ets_worker_lib::finish();":""}return 0;}\nint main(int argc,char** argv){ets_argc=argc;ets_argv=argv;return ets_run_main(ets_program);}`;
     
 let _cppLoop18Result:string[]=[];
 const _cppLoop18Input:rc<IrType>[]=this.project.typeDefinitions;
