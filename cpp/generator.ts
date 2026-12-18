@@ -1,4 +1,4 @@
-import {IrProject,IrType,IrFunction,IrInstruction,IrSource,IrDispatch,IrAnnotation,IrPlace,IrBlock,IrRuntimeContract} from "../../ir/model";
+import {IrProject,IrType,IrFunction,IrInstruction,IrSource,IrDispatch,IrAnnotation,IrPlace,IrBlock,IrRuntimeContract,irOperationIndex} from "../../ir/model";
 import { exitProcess } from "estatic:process/args";
 import {cppType,asyncCallee,globalCalls,asyncCalls,stringMethods,terminalMethods,objectMethod} from "./tables";
 import {contentHash} from "../../platform/index";
@@ -50,7 +50,6 @@ const recordKinds:string[]=["record","interface","intersection","variant"];
 const sumKinds:string[]=["sum","union"];
 const comparisons:string[]=["==","!=","<",">","<=",">="];
 const arithmetic:string[]=["+","-","*","/","%","&","|","^","<<",">>"];
-const ops:string[]=["yield","constant","load","store","address","move","borrow","dropRemaining","aggregate","record","property","extractIndex","emptyRecord","collection","isPresent","unwrap","typeTag","typeTest","iterator","iterHasNext","iterNext","some","result","variant","convert","unary","binary","dropFrame","resume","endBorrow","own","dropValue","none","closure","callIndirect","call","taskCreate","runtimeCall","interfaceCall","intrinsic","backendEscape"];
 
 /** A pure consumer of verified ets-ir-2. It never consults or reconstructs ASTs. */
 export class IrCppGenerator {
@@ -1577,7 +1576,7 @@ const p:rc<IrPlace>=_cppLoop74Input[_cppLoop74Index];
 _cppLoop74Result.push(p.typeId);continue;
 }
 for(const t of [...f.values,...f.parameterTypes,..._cppLoop74Result])if(this.shape(t).kind=="parameter")this.fail("Parámetro genérico sin especializar en código ejecutable",f.source);}
-    for(const f of this.project.functions)for(const b of f.blocks)for(const i of b.instructions)if(!ops.includes(i.op))this.fail(`Capacidad C++ no soportada: ${i.op}`,i.source);
+    for(const f of this.project.functions)for(const b of f.blocks)for(const i of b.instructions)if(irOperationIndex(i.op)<0)this.fail(`Capacidad C++ no soportada: ${i.op}`,i.source);
     for(const a of this.project.annotations)if(["include","cpp_include"].includes(a.name)) {
       const h=a.arguments[0];
       if(a.arguments.length!=1||h==""||h.startsWith("/")||h.includes("..")||!validHeader(h))this.fail("Invalid @include header",a.source);
