@@ -1,4 +1,4 @@
-import {IrSource,IrPlace,IrInstruction,IrBlock,IrFunction,IrModule,IrIssue,IrProject,IrDispatch,IrType,IrRuntimeContract,IrLease,IrEffectBorrow,IrEffectContract,IrAnnotation} from "../../ir/model";
+import {IrSource,IrPlace,IrInstruction,IrBlock,IrFunction,IrModule,IrWorker,IrIssue,IrProject,IrDispatch,IrType,IrRuntimeContract,IrLease,IrEffectBorrow,IrEffectContract,IrAnnotation} from "../../ir/model";
 import { jsonObjectGet, jsonArrayGet, jsonArrayLength, jsonAsString, jsonAsNumber, jsonAsBool } from "estatic:json";
 import { exitProcess } from "estatic:process/args";
 function decodestringArray(value:constRef<JsonValue>):string[]{let decoded:string[]=[];const count:number=jsonArrayLength(value);for(let k:number=0;k<count;k=k+1){const item:JsonValue=jsonArrayGet(value,k);decoded.push(jsonAsString(item));}return decoded;}
@@ -313,6 +313,11 @@ function streamIrModuleArray(cursor:ref<WireCursor>,text:constRef<string>):IrMod
  let decoded:IrModule[]=[];cursor.expect(text,"[");if(cursor.take(text,"]"))return decoded;
  while(true){const item:JsonValue=JSON.parseValue(cursor.read(text));decoded.push(decodeIrModule(item));if(cursor.take(text,"]"))break;cursor.expect(text,",");}return decoded;
 }
+function streamIrWorkerArray(cursor:ref<WireCursor>,text:constRef<string>):IrWorker[]{
+ let decoded:IrWorker[]=[];cursor.expect(text,"[");if(cursor.take(text,"]"))return decoded;
+ while(true){const item:JsonValue=JSON.parseValue(cursor.read(text));const file:JsonValue=jsonObjectGet(item,"file");const first:JsonValue=jsonObjectGet(item,"initializationOrder");const last:JsonValue=jsonObjectGet(item,"finalizationOrder");
+  let worker=new IrWorker(jsonAsString(file));worker.initializationOrder=decodenumberArray(first);worker.finalizationOrder=decodenumberArray(last);decoded.push(worker);if(cursor.take(text,"]"))break;cursor.expect(text,",");}return decoded;
+}
 function streamIrPlaceArray(cursor:ref<WireCursor>,text:constRef<string>):rc<IrPlace>[]{
  let decoded:rc<IrPlace>[]=[];cursor.expect(text,"[");if(cursor.take(text,"]"))return decoded;
  while(true){decoded.push(wirePlace(cursor,text));if(cursor.take(text,"]"))break;cursor.expect(text,",");}return decoded;
@@ -346,6 +351,7 @@ export function parseIrProject(text:string):IrProject{
   else if(key=="finalizationOrder"){project.finalizationOrder=streamnumberArray(cursor,text);}
   else if(key=="types"){project.types=streamstringArray(cursor,text);}
   else if(key=="modules"){project.modules=streamIrModuleArray(cursor,text);}
+  else if(key=="workers"){project.workers=streamIrWorkerArray(cursor,text);}
   else if(key=="globals"){project.globals=streamIrPlaceArray(cursor,text);}
   else if(key=="functions"){project.functions=streamIrFunctionArray(cursor,text);}
   else if(key=="initializationOrder"){project.initializationOrder=streamnumberArray(cursor,text);}
