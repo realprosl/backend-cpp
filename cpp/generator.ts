@@ -216,6 +216,9 @@ return `ets::${s.kind}<${_cppLoop76Result.join(",")}>`;}
     if(formal<0)return text;
     return ["ref","constRef"].includes(this.shape(formal).kind)?`(*(${text}))`:text;
   }
+  lentParameter(f:constRef<IrFunction>,position:number):boolean {
+    let at:number=0;for(const p of f.places)if(p.parameter){if(at==position)return p.lent;at=at+1;}return false;
+  }
   borrowArgument(f:constRef<IrFunction>,i:constRef<IrInstruction>,k:number,formal:number):string {
     if(formal<0) return this.operand(f,i,k);
     const s=this.shape(formal);
@@ -797,7 +800,7 @@ let _cppLoop40Result:string[]=[];
 const _cppLoop40Input:number[]=f.parameterTypes;
 for(let k:number=0;k<_cppLoop40Input.length;k=k+1){
 const t:number=_cppLoop40Input[k];
-_cppLoop40Result.push(`${this.parameterType(t)} a${k}`);continue;
+_cppLoop40Result.push(`${this.lentParameter(f,k)?`const ${this.cppTypeId(t)}&`:this.parameterType(t)} a${k}`);continue;
 }
 return `${ret} ${this.functionName(index)}(${[..._cppLoop24Result,..._cppLoop40Result].join(",")})`;}}
   }
@@ -936,7 +939,7 @@ let _cppLoop17Result:string[]=[];
 const _cppLoop17Input:rc<IrPlace>[]=f.places;
 for(let k:number=0;k<_cppLoop17Input.length;k=k+1){
 const p:rc<IrPlace>=_cppLoop17Input[k];
-{const _cppLoop17Part:string[]=p.kind=="local"&&p.global<0?[`ets::ir::Slot<${this.cppTypeId(p.typeId)}> p${k};`]:[];for(const _cppLoop17Item of _cppLoop17Part)_cppLoop17Result.push(_cppLoop17Item);continue;}
+{const _cppLoop17Part:string[]=p.kind=="local"&&p.global<0?[`ets::ir::${p.lent?"Lent":"Slot"}<${this.cppTypeId(p.typeId)}> p${k};`]:[];for(const _cppLoop17Item of _cppLoop17Part)_cppLoop17Result.push(_cppLoop17Item);continue;}
 }
 const locals=_cppLoop17Result;
     
@@ -959,7 +962,7 @@ const p:rc<IrPlace>=_cppLoop4Input[k];
       // Un parámetro prestado llega a la firma como `T&`/`const T&`; el slot
       // guarda el puntero al referente, que es lo que el IR necesita para
       // proyectar el `deref` sin copiar el objeto.
-      const borrowed=["ref","constRef"].includes(this.shape(p.typeId).kind);
+      const borrowed=p.lent||["ref","constRef"].includes(this.shape(p.typeId).kind);
       const current:number=parameter;parameter+=1;{const _cppLoop4Part:string[]=[borrowed?`p${k}.set(std::addressof(a${current}));`:`p${k}.set(std::move(a${current}));`];for(const _cppLoop4Item of _cppLoop4Part)_cppLoop4Result.push(_cppLoop4Item);continue;}
     
 }
@@ -978,6 +981,8 @@ const initialize=_cppLoop4Result;
     for(const value of f.frameValues)uses[value]+=1;
     this.planRanges(f);
     this.planInlining(f,uses,definitionBlocks,definitionPositions);
+    // --auto-ref: el argumento es el propio lugar; la función lo recibe como const T&.
+    for(const block of f.blocks)for(const operation of block.instructions)if((operation.op=="load"||operation.op=="move")&&operation.effects.includes("lent"))this.inlined[operation.result]=this.place(f,operation.place)+".get()";
 let _cppLoop35Result:string[]=[];
 const _cppLoop35Input:number[]=f.values;
 for(let k:number=0;k<_cppLoop35Input.length;k=k+1){
