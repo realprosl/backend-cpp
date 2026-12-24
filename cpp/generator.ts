@@ -51,7 +51,7 @@ const sumKinds:string[]=["sum","union"];
 // Operaciones que se quedan con sus operandos: un temporal de un solo uso se mueve.
 const consumers:string[]=["call","taskCreate","aggregate","record","variant","some","result","own","convert","store"];
 // Operaciones cuyo C++ da siempre un valor nuevo, nunca una referencia.
-const freshValues:string[]=["call","callIndirect","move","binary","aggregate","record","variant"];
+const freshValues:string[]=["constant","call","callIndirect","move","binary","aggregate","record","variant"];
 const comparisons:string[]=["==","!=","<",">","<=",">="];
 const arithmetic:string[]=["+","-","*","/","%","&","|","^","<<",">>"];
 
@@ -63,7 +63,10 @@ export class IrCppGenerator {
   project:IrProject;
   // inlined[v]: expresión C++ que sustituye al temporal v ("" si se materializa).
   rangeLoops:RangeLoop[];rangeSafe:number[];rangeKinds:RangeTypes;rangeFast:number;rangeTypes:boolean;
-  inlined:string[];consuming:number[];cppGenerators:number[];shared:boolean;dlExports:number[];dlNames:string[];layoutDone:number[];layoutActive:number[];layoutOutput:string[];
+  inlined:string[];
+  // Variable a la que va a parar otra que solo hace de puente (planBridges); -1 si es ella misma.
+  bridges:number[];crossed:number[];
+  consuming:number[];cppGenerators:number[];shared:boolean;dlExports:number[];dlNames:string[];layoutDone:number[];layoutActive:number[];layoutOutput:string[];
   // Nombres C++ estables (#192): función, tipo y global se nombran por su
   // identidad (symbolId, firma, sustituciones) y no por su posición en el
   // programa. Así una unidad no cambia porque otro módulo gane o pierda
@@ -72,7 +75,7 @@ export class IrCppGenerator {
   // Paso 3b: carpetas de librerías y, para separarlas, qué cabeceras usó cada
   // tipo emitido (layoutIds/layoutHeaders, paralelos a layoutOutput) y cada función.
   libraryRoots:string[];layoutIds:number[];layoutHeaders:string[][];functionHeaders:string[][];
-  constructor(project: IrProject) { this.project=project;this.headers=new HeaderSet();this.links=[];this.backends=new RuntimeBackends();this.processIo=false;this.inlined=[];this.consuming=[];this.rangeLoops=[];this.rangeSafe=[];this.rangeKinds=new RangeTypes();this.rangeFast=-1;this.rangeTypes=false;this.cppGenerators=[];this.shared=false;this.dlExports=[];this.dlNames=[];this.layoutDone=[];this.layoutActive=[];this.layoutOutput=[];this.functionNames=[];this.typeNames=[];this.globalNames=[];this.usedNames = new Map<string,number>(); this.stableIds = new Map<string,string>();this.libraryRoots=[];this.layoutIds=[];this.layoutHeaders=[];this.functionHeaders=[];this.assignNames(); }
+  constructor(project: IrProject) { this.project=project;this.headers=new HeaderSet();this.links=[];this.backends=new RuntimeBackends();this.processIo=false;this.inlined=[];this.bridges=[];this.crossed=[];this.consuming=[];this.rangeLoops=[];this.rangeSafe=[];this.rangeKinds=new RangeTypes();this.rangeFast=-1;this.rangeTypes=false;this.cppGenerators=[];this.shared=false;this.dlExports=[];this.dlNames=[];this.layoutDone=[];this.layoutActive=[];this.layoutOutput=[];this.functionNames=[];this.typeNames=[];this.globalNames=[];this.usedNames = new Map<string,number>(); this.stableIds = new Map<string,string>();this.libraryRoots=[];this.layoutIds=[];this.layoutHeaders=[];this.functionHeaders=[];this.assignNames(); }
   // Los tipos del IR nombran las clases por su sid ("#123"), que cambia en
   // cuanto se añade una declaración en cualquier módulo. Para que los nombres
   // C++ (y con ellos las unidades y la caché de objetos) no cambien por un
@@ -399,7 +402,7 @@ const branches=_cppLoop5Result.join("");
   place(f:constRef<IrFunction>,id:number):string {
     const p=f.places[id];if(id<0||id>=f.places.length)this.fail(`Place inexistente: ${id}`,f.source);
     if(p.global>=0)return `${this.globalName(p.global)}`;
-    if(p.kind=="local")return `p${id}`;
+    if(p.kind=="local")return id<this.bridges.length&&this.bridges[id]>=0?this.place(f,this.bridges[id]):`p${id}`;
     if(p.kind=="capture")return `ets::ir::view(${f.captureModes[p.field]=="reference"?`*c${p.field}`:`c${p.field}`})`;
     const parent=f.places[p.base];const  raw=`${this.place(f,p.base)}.get()`;
     if(p.kind=="field")return this.field(raw,parent.typeId,p.field);
@@ -927,6 +930,64 @@ const matches=_cppLoop15Result;
     return text+"}";
   }
   literalElement(id:number):boolean{const kind:string=this.shape(id).kind;return this.plainType(id)||kind=="enum";}
+  // ¿El operando k de la instrucción se emite una sola vez y se queda con el valor?
+  takes(f:constRef<IrFunction>,i:constRef<IrInstruction>,k:number):boolean {
+    if(consumers.includes(i.op))return true;
+    if(i.op=="binary")return i.text=="+"&&this.project.types[i.typeId]=="string"&&this.project.types[f.values[i.operands[k]]]=="string";
+    return k>0&&i.op=="runtimeCall"&&i.operands.length==2&&i.contract>=0&&this.project.runtimeContracts[i.contract].name=="array.push";
+  }
+  // Una variable entera de la función: ni parte de otra, ni global, ni un recurso (que se
+  // destruye por su cuenta), ni prestada por --auto-ref.
+  ownLocal(f:constRef<IrFunction>,id:number):boolean {
+    if(id<0)return false;const p:rc<IrPlace>=f.places[id];
+    return p.kind=="local"&&p.base<0&&p.global<0&&!p.lent&&!this.shape(p.typeId).resource;
+  }
+  // `x = c ? a : b`: cada rama guarda en un puente p y salta a un bloque que empieza por
+  // `v = p; x = v`. Si p no tiene más usos, las ramas guardan directamente en x.
+  planBridges(f:constRef<IrFunction>,uses:constRef<number[]>):void {
+    this.bridges=[];this.crossed=[];for(const p of f.places)this.bridges.push(-1);
+    if(f.asynchronous||f.generator)return;
+    let touched:number[]=[];for(const p of f.places)touched.push(0);
+    for(const p of f.places)if(p.base>=0)touched[p.base]=-1000000;
+    // Bloque al que salta la rama que guarda en p; -1 ninguno, -2 no sirve.
+    let next:number[]=[];for(const p of f.places)next.push(-1);
+    for(const b of f.blocks){
+      let last:number=b.instructions.length-1;while(last>=0&&b.instructions[last].op=="endBorrow")last=last-1;
+      for(let at:number=0;at<b.instructions.length;at=at+1){
+        const i:rc<IrInstruction>=b.instructions[at];if(i.place<0)continue;
+        if(i.op!="store"){touched[i.place]=touched[i.place]+1;continue;}
+        const target:number=at==last&&b.terminator=="jump"?b.targets[0]:-2;
+        next[i.place]=next[i.place]==-1||next[i.place]==target?target:-2;
+      }
+    }
+    for(let target:number=0;target<f.blocks.length;target=target+1){
+      const body:rc<IrInstruction>[]=f.blocks[target].instructions;
+      let at:number=0;while(at<body.length&&body[at].op=="endBorrow")at=at+1;
+      if(at+1>=body.length)continue;const read:rc<IrInstruction>=body[at];const write:rc<IrInstruction>=body[at+1];
+      if((read.op!="load"&&read.op!="move")||write.op!="store"||write.operands[0]!=read.result||uses[read.result]!=1||read.place==write.place)continue;
+      if(!this.ownLocal(f,read.place)||!this.ownLocal(f,write.place)||f.places[read.place].parameter||f.places[read.place].typeId!=f.places[write.place].typeId)continue;
+      if(next[read.place]!=target||touched[read.place]!=1)continue;
+      this.bridges[read.place]=write.place;this.crossed.push(read.result);
+    }
+  }
+  // Un `move` de una variable se emite donde se consume, sin temporal, si entre medias nadie la toca.
+  planMoves(f:constRef<IrFunction>,uses:constRef<number[]>):void {
+    if(f.asynchronous||f.generator)return;
+    for(const b of f.blocks)for(let at:number=0;at<b.instructions.length;at=at+1){
+      const i:rc<IrInstruction>=b.instructions[at];
+      if(i.op!="move"||uses[i.result]!=1||this.inlined[i.result]!=""||i.effects.includes("lent")||!this.ownLocal(f,i.place))continue;
+      for(let user:number=at+1;user<b.instructions.length;user=user+1){
+        const u:rc<IrInstruction>=b.instructions[user];const k:number=u.operands.indexOf(i.result);
+        if(k<0){
+          let root:number=u.place;while(root>=0&&f.places[root].base>=0)root=f.places[root].base;
+          if(root==i.place)break;continue;
+        }
+        // `s + x` guardado en s tiene su propio camino (append en sitio).
+        if(u.op!="binary"&&this.takes(f,u,k)&&(u.op!="store"||f.places[u.place].base<0))this.inlined[i.result]=this.place(f,i.place)+".take()";
+        break;
+      }
+    }
+  }
   // La expresión de un temporal si su línea es la última emitida (los comentarios de fin de
   // préstamo no cuentan) y da un valor nuevo; si puede ser una referencia a algo vivo, "".
   forwardable(f:constRef<IrFunction>,definition:constRef<IrInstruction>,lines:constRef<string[]>):string {
@@ -943,7 +1004,7 @@ const matches=_cppLoop15Result;
     if(next.terminator!="return"||next.value<0||next.instructions.length!=1||lines.length==0)return "";
     const read:rc<IrInstruction>=next.instructions[0];
     if((read.op!="load"&&read.op!="move")||read.result!=next.value||f.places[read.place].kind!="local"||f.places[read.place].global>=0||f.places[read.place].lent)return "";
-    const last:string=lines[lines.length-1];const prefix:string=`p${read.place}.set(`;
+    const last:string=lines[lines.length-1];const prefix:string=this.place(f,read.place)+".set(";
     if(!last.startsWith(prefix)||!last.endsWith(");"))return "";
     return last.slice(prefix.length,last.length-2);
   }
@@ -964,11 +1025,29 @@ const call=native+"("+_cppLoop57Result.join(",")+")";
       return this.signature(f,index)+" {"+(this.project.types[f.returns]=="void"?call+";":"return "+call+";")+"}";
     }
     
+    // Only fuse an immediately consumed, single-use load. No call or mutation
+    // can occur between the snapshot and its size query; other loads retain
+    // value semantics, including snapshots that survive a later mutation.
+    let uses:number[]=[];let definitionBlocks:number[]=[];let definitionPositions:number[]=[];
+    for(let value:number=0;value<f.values.length;value=value+1){uses.push(0);definitionBlocks.push(-1);definitionPositions.push(-1);}
+    for(let blockId:number=0;blockId<f.blocks.length;blockId=blockId+1)for(let position:number=0;position<f.blocks[blockId].instructions.length;position=position+1){const result:number=f.blocks[blockId].instructions[position].result;if(result>=0){definitionBlocks[result]=blockId;definitionPositions[result]=position;}}
+    for(const block of f.blocks){
+      if(block.value>=0)uses[block.value]+=1;
+      for(const operation of block.instructions)for(const operand of operation.operands)uses[operand]+=1;
+    }
+    for(const place of f.places)if(place.index>=0)uses[place.index]+=1;
+    for(const value of f.frameValues)uses[value]+=1;
+    this.planBridges(f,uses);
+let order:number=0;const viewed:number[]=[];
 let _cppLoop17Result:string[]=[];
 const _cppLoop17Input:rc<IrPlace>[]=f.places;
 for(let k:number=0;k<_cppLoop17Input.length;k=k+1){
 const p:rc<IrPlace>=_cppLoop17Input[k];
-{const _cppLoop17Part:string[]=p.kind=="local"&&p.global<0?[`ets::ir::${p.lent?"Lent":"Local"}<${this.cppTypeId(p.typeId)}> p${k};`]:[];for(const _cppLoop17Item of _cppLoop17Part)_cppLoop17Result.push(_cppLoop17Item);continue;}
+// Un parámetro por valor ya es de la función: se usa en su sitio en vez de moverlo a otra variable.
+const inPlace:boolean=p.parameter&&!f.asynchronous&&!f.generator&&this.ownLocal(f,k)&&!this.numeric(p.typeId)&&this.project.types[p.typeId]!="boolean"&&!["ref","constRef","enum"].includes(this.shape(p.typeId).kind);
+if(p.parameter)order=order+1;
+if(inPlace)viewed.push(k);
+{const _cppLoop17Part:string[]=p.kind=="local"&&p.global<0&&(k>=this.bridges.length||this.bridges[k]<0)?[inPlace?`ets::ir::View<${this.cppTypeId(p.typeId)}> p${k}{std::addressof(a${order-1})};`:`ets::ir::${p.lent?"Lent":"Local"}<${this.cppTypeId(p.typeId)}> p${k};`]:[];for(const _cppLoop17Item of _cppLoop17Part)_cppLoop17Result.push(_cppLoop17Item);continue;}
 }
 const locals=_cppLoop17Result;
     
@@ -992,26 +1071,16 @@ const p:rc<IrPlace>=_cppLoop4Input[k];
       // guarda el puntero al referente, que es lo que el IR necesita para
       // proyectar el `deref` sin copiar el objeto.
       const borrowed=p.lent||["ref","constRef"].includes(this.shape(p.typeId).kind);
-      const current:number=parameter;parameter+=1;{const _cppLoop4Part:string[]=[borrowed?`p${k}.set(std::addressof(a${current}));`:`p${k}.set(std::move(a${current}));`];for(const _cppLoop4Item of _cppLoop4Part)_cppLoop4Result.push(_cppLoop4Item);continue;}
+      const current:number=parameter;parameter+=1;{const _cppLoop4Part:string[]=viewed.includes(k)?[]:[borrowed?`p${k}.set(std::addressof(a${current}));`:`p${k}.set(std::move(a${current}));`];for(const _cppLoop4Item of _cppLoop4Part)_cppLoop4Result.push(_cppLoop4Item);continue;}
     
 }
 const initialize=_cppLoop4Result;
-    // Only fuse an immediately consumed, single-use load. No call or mutation
-    // can occur between the snapshot and its size query; other loads retain
-    // value semantics, including snapshots that survive a later mutation.
-    let uses:number[]=[];let definitionBlocks:number[]=[];let definitionPositions:number[]=[];
-    for(let value:number=0;value<f.values.length;value=value+1){uses.push(0);definitionBlocks.push(-1);definitionPositions.push(-1);}
-    for(let blockId:number=0;blockId<f.blocks.length;blockId=blockId+1)for(let position:number=0;position<f.blocks[blockId].instructions.length;position=position+1){const result:number=f.blocks[blockId].instructions[position].result;if(result>=0){definitionBlocks[result]=blockId;definitionPositions[result]=position;}}
-    for(const block of f.blocks){
-      if(block.value>=0)uses[block.value]+=1;
-      for(const operation of block.instructions)for(const operand of operation.operands)uses[operand]+=1;
-    }
-    for(const place of f.places)if(place.index>=0)uses[place.index]+=1;
-    for(const value of f.frameValues)uses[value]+=1;
     this.planRanges(f);
     this.planInlining(f,uses,definitionBlocks,definitionPositions);
     // --auto-ref: el argumento es el propio lugar; la función lo recibe como const T&.
     for(const block of f.blocks)for(const operation of block.instructions)if((operation.op=="load"||operation.op=="move")&&operation.effects.includes("lent"))this.inlined[operation.result]=this.place(f,operation.place)+".get()";
+    for(const value of this.crossed)this.inlined[value]="/**/";
+    this.planMoves(f,uses);
 // Temporales que se emiten dentro de quien los usa: no necesitan variable.
 let forwarded:boolean[]=[];for(const value of f.values)forwarded.push(false);
 let _cppLoop1Result:string[]=[];
@@ -1042,12 +1111,13 @@ if(i.result>=0&&this.inlined[i.result]!="")continue;
 // can transfer its owned storage into a by-value call argument. Borrowed
 // formals still use get(), so references keep their original referents.
 // Lo mismo al construir un valor, guardarlo o añadirlo a un array.
-const pushes:boolean=i.op=="runtimeCall"&&i.contract>=0&&this.project.runtimeContracts[i.contract].name=="array.push"&&i.operands.length==2;
-if(pushes||consumers.includes(i.op))for(let operand:number=pushes?1:0;operand<i.operands.length;operand=operand+1){const value:number=i.operands[operand];if(uses[value]==1&&definitionBlocks[value]==k&&definitionPositions[value]<_cppLoop58Index)this.consuming.push(value);}
+for(let operand:number=0;operand<i.operands.length;operand=operand+1){const value:number=i.operands[operand];if(uses[value]==1&&definitionBlocks[value]==k&&definitionPositions[value]<_cppLoop58Index&&this.takes(f,i,operand))this.consuming.push(value);}
 // Adjacent initialization has no opportunity to expose the temporary itself.
 // Los endBorrow intermedios solo cierran préstamos: no exponen el temporal (#241).
+// El paso de un puente a su variable: las ramas ya han guardado en ella.
+if(i.op=="store"&&this.inlined[i.operands[0]]=="/**/")continue;
 let previous:number=_cppLoop58Index-1;while(previous>=0&&_cppLoop58Input[previous].op=="endBorrow")previous=previous-1;
-if(i.op=="store"&&i.operands.length==1&&uses[i.operands[0]]==1&&previous>=0&&_cppLoop58Input[previous].result==i.operands[0]){
+if(i.op=="store"&&i.operands.length==1&&this.inlined[i.operands[0]]==""&&uses[i.operands[0]]==1&&previous>=0&&_cppLoop58Input[previous].result==i.operands[0]){
  // Un valor recién calculado se guarda sin pasar por el temporal. Solo en una variable entera:
  // en a[i] o a.b, calcular el valor podría cambiar el sitio al que apunta.
  const direct:string=f.places[i.place].base<0?this.forwardable(f,_cppLoop58Input[previous],_cppLoop58Result):"";
