@@ -320,14 +320,16 @@ return `${T}{std::variant<${_cppLoop64Result.join(",")}>{std::in_place_index<${a
     // De una unión a otra: la alternativa que haya, en su nuevo sitio. Las que no están en el
     // destino las descartó el estrechamiento.
     if(sumKinds.includes(a.kind)&&sumKinds.includes(b.kind)&&!this.choices(from).includes(to)) {
-      let branches:string="";let shared:boolean=false;const targets:number[]=this.choices(to);const sources:number[]=this.choices(from);
+      let branches:string="";let used:number[]=[];let lost:boolean=false;const targets:number[]=this.choices(to);const sources:number[]=this.choices(from);
       for(let k:number=0;k<sources.length;k=k+1){
         const alt:number=sources[k];let target:number=targets.includes(alt)?alt:-1;
-        if(target<0)for(const option of targets)if(target<0&&(this.cppTypeId(option)==this.cppTypeId(alt)||(this.isInterface(option)&&this.shape(option).variants.includes(alt))||(this.numeric(option)&&this.numeric(alt))))target=option;
-        if(target<0)continue;shared=true;const inner:string=target==alt?`std::get<${k}>(std::move(source.data))`:this.convert(`std::get<${k}>(std::move(source.data))`,alt,target);
+        if(target<0)for(const option of targets)if(target<0&&(this.cppTypeId(option)==this.cppTypeId(alt)||(this.numeric(option)&&this.numeric(alt))))target=option;
+        if(target<0){lost=true;continue;}if(!used.includes(target))used.push(target);const inner:string=target==alt?`std::get<${k}>(std::move(source.data))`:this.convert(`std::get<${k}>(std::move(source.data))`,alt,target);
         branches=branches+`case ${k}:return ${this.convert(inner,target,to)};`;
       }
-      if(shared)return `([&]()->${T}{auto source=${value};switch(source.data.index()){${branches}default:std::abort();}}())`;
+      // Si falta una alternativa y además el destino tiene otra nueva, podría ser la misma vista como
+      // interfaz: eso no se sabe convertir y es mejor decirlo que abortar al ejecutar.
+      if(used.length>0&&!(lost&&used.length<targets.length))return `([&]()->${T}{auto source=${value};switch(source.data.index()){${branches}default:std::abort();}}())`;
     }
     if(sumKinds.includes(a.kind)&&this.choices(from).includes(to))return `std::get<${arrayIndex(this.choices(from),to)}>(${value}.data)`;
     if(this.isInterface(to)) {
