@@ -48,6 +48,10 @@ export class HeaderSet {
 }
 const recordKinds:string[]=["record","interface","intersection","variant"];
 const sumKinds:string[]=["sum","union"];
+// Operaciones que se quedan con sus operandos: un temporal de un solo uso se mueve.
+const consumers:string[]=["call","taskCreate","aggregate","record","variant","some","result","own","convert","store"];
+// Operaciones cuyo C++ da siempre un valor nuevo, nunca una referencia.
+const freshValues:string[]=["call","callIndirect","move","binary","aggregate","record","variant"];
 const comparisons:string[]=["==","!=","<",">","<=",">="];
 const arithmetic:string[]=["+","-","*","/","%","&","|","^","<<",">>"];
 
@@ -374,7 +378,7 @@ const alt:number=_cppLoop7Input[k];
 const shape=this.shape(alt);const field=arrayIndex(shape.names,name);if(field<0||shape.fields[field]!=fieldType)this.fail(`Campo de interfaz incompatible: ${name}`);_cppLoop7Result.push(`${k>0?"else ":""}if constexpr(std::is_same_v<B,ets::ir::Box<${this.cppTypeId(alt)}>>)return box.get().f${field};`);continue;
 }
 const branches=_cppLoop7Result.join("");
-      return `std::visit([](auto& box)->std::conditional_t<std::is_const_v<std::remove_reference_t<decltype((${base}))>>,const ets::ir::Slot<${this.cppTypeId(fieldType)}>&,ets::ir::Slot<${this.cppTypeId(fieldType)}>&>{using B=std::remove_cvref_t<decltype(box)>;${branches}${branches!=""?"else ":""}std::abort();},(${base}).data)`;
+      return `std::visit([](auto& box)->std::conditional_t<std::is_const_v<std::remove_reference_t<decltype((${base}))>>,const ets::ir::Field<${this.cppTypeId(fieldType)}>&,ets::ir::Field<${this.cppTypeId(fieldType)}>&>{using B=std::remove_cvref_t<decltype(box)>;${branches}${branches!=""?"else ":""}std::abort();},(${base}).data)`;
     }
     if(!sumKinds.includes(s.kind))return `(${base}).f${index}`;
     const name=s.names[index];const  alternatives=this.choices(typeId);
@@ -863,8 +867,10 @@ const matches=_cppLoop15Result;
       // Lecturas pegadas a la operación.
       for(let previous:number=at-1;previous>=0;previous=previous-1){
         const before:rc<IrInstruction>=f.blocks[b].instructions[previous];
-        if(before.op=="endBorrow"||(before.result>=0&&this.inlined[before.result]!=""&&before.op!="load"))continue;
-        if(before.op!="load"||before.result<0||uses[before.result]!=1||!i.operands.includes(before.result)||before.place<0||this.inlined[before.result]!=""||(before.place<this.rangeSafe.length&&this.rangeSafe[before.place]>=0))break;
+        // Un string que se lee por última vez es un move; comparar solo lo mira.
+        const reads:boolean=before.op=="load"||(before.op=="move"&&this.project.types[before.typeId]=="string");
+        if(before.op=="endBorrow"||(before.result>=0&&this.inlined[before.result]!=""&&!reads))continue;
+        if(!reads||before.result<0||uses[before.result]!=1||!i.operands.includes(before.result)||before.place<0||this.inlined[before.result]!=""||(before.place<this.rangeSafe.length&&this.rangeSafe[before.place]>=0))break;
         if(!this.literalElement(before.typeId))break;
         if(f.places[before.place].kind=="index"&&this.project.types[f.places[f.places[before.place].base].typeId]=="string")break;
         this.inlined[before.result]=this.place(f,before.place)+".get()";
@@ -921,6 +927,29 @@ const matches=_cppLoop15Result;
     return text+"}";
   }
   literalElement(id:number):boolean{const kind:string=this.shape(id).kind;return this.plainType(id)||kind=="enum";}
+  // La expresión de un temporal si su línea es la última emitida (los comentarios de fin de
+  // préstamo no cuentan) y da un valor nuevo; si puede ser una referencia a algo vivo, "".
+  forwardable(f:constRef<IrFunction>,definition:constRef<IrInstruction>,lines:constRef<string[]>):string {
+    if(!freshValues.includes(definition.op)||this.inlined[definition.result]!="")return "";
+    let at:number=lines.length-1;while(at>=0&&lines[at].startsWith("// end lease "))at=at-1;
+    const prefix:string=`v${definition.result}.set(`;
+    if(at<0||!lines[at].startsWith(prefix)||!lines[at].endsWith(");"))return "";
+    return lines[at].slice(prefix.length,lines[at].length-2);
+  }
+  // `return cond ? a : b` y `return match(...)`: cada rama guarda su valor y salta a un bloque
+  // que solo lo devuelve. Entonces la rama devuelve su expresión: "" si no es ese caso.
+  returnedHere(f:constRef<IrFunction>,target:number,lines:constRef<string[]>):string {
+    const next:rc<IrBlock>=f.blocks[target];
+    if(next.terminator!="return"||next.value<0||next.instructions.length!=1||lines.length==0)return "";
+    const read:rc<IrInstruction>=next.instructions[0];
+    if((read.op!="load"&&read.op!="move")||read.result!=next.value||f.places[read.place].kind!="local"||f.places[read.place].global>=0||f.places[read.place].lent)return "";
+    const last:string=lines[lines.length-1];const prefix:string=`p${read.place}.set(`;
+    if(!last.startsWith(prefix)||!last.endsWith(");"))return "";
+    return last.slice(prefix.length,last.length-2);
+  }
+  dropForwarded(lines:ref<string[]>):void {
+    while(lines[lines.length-1].startsWith("// end lease "))lines.pop();lines.pop();
+  }
   functionBody(f:constRef<IrFunction>,index:number):string {
     const native=this.nativeBinding(f);
     if(native!="") {
@@ -939,7 +968,7 @@ let _cppLoop17Result:string[]=[];
 const _cppLoop17Input:rc<IrPlace>[]=f.places;
 for(let k:number=0;k<_cppLoop17Input.length;k=k+1){
 const p:rc<IrPlace>=_cppLoop17Input[k];
-{const _cppLoop17Part:string[]=p.kind=="local"&&p.global<0?[`ets::ir::${p.lent?"Lent":"Slot"}<${this.cppTypeId(p.typeId)}> p${k};`]:[];for(const _cppLoop17Item of _cppLoop17Part)_cppLoop17Result.push(_cppLoop17Item);continue;}
+{const _cppLoop17Part:string[]=p.kind=="local"&&p.global<0?[`ets::ir::${p.lent?"Lent":"Local"}<${this.cppTypeId(p.typeId)}> p${k};`]:[];for(const _cppLoop17Item of _cppLoop17Part)_cppLoop17Result.push(_cppLoop17Item);continue;}
 }
 const locals=_cppLoop17Result;
     
@@ -983,13 +1012,8 @@ const initialize=_cppLoop4Result;
     this.planInlining(f,uses,definitionBlocks,definitionPositions);
     // --auto-ref: el argumento es el propio lugar; la función lo recibe como const T&.
     for(const block of f.blocks)for(const operation of block.instructions)if((operation.op=="load"||operation.op=="move")&&operation.effects.includes("lent"))this.inlined[operation.result]=this.place(f,operation.place)+".get()";
-let _cppLoop35Result:string[]=[];
-const _cppLoop35Input:number[]=f.values;
-for(let k:number=0;k<_cppLoop35Input.length;k=k+1){
-const t:number=_cppLoop35Input[k];
-if(this.inlined[k]=="")_cppLoop35Result.push(`ets::ir::Slot<${this.cppTypeId(t)}> v${k};`);continue;
-}
-let values=_cppLoop35Result;
+// Temporales que se emiten dentro de quien los usa: no necesitan variable.
+let forwarded:boolean[]=[];for(const value of f.values)forwarded.push(false);
 let _cppLoop1Result:string[]=[];
 const _cppLoop1Input:rc<IrBlock>[]=f.blocks;
 // #472: tras los bloques normales, una copia de cada bucle con los accesos sin comprobación (rangeFast).
@@ -1017,17 +1041,23 @@ if(i.result>=0&&this.inlined[i.result]!="")continue;
 // A temporary defined earlier in this straight-line block and used only here
 // can transfer its owned storage into a by-value call argument. Borrowed
 // formals still use get(), so references keep their original referents.
-if(i.op=="call"||i.op=="taskCreate")for(const value of i.operands)if(uses[value]==1&&definitionBlocks[value]==k&&definitionPositions[value]<_cppLoop58Index)this.consuming.push(value);
+// Lo mismo al construir un valor, guardarlo o añadirlo a un array.
+const pushes:boolean=i.op=="runtimeCall"&&i.contract>=0&&this.project.runtimeContracts[i.contract].name=="array.push"&&i.operands.length==2;
+if(pushes||consumers.includes(i.op))for(let operand:number=pushes?1:0;operand<i.operands.length;operand=operand+1){const value:number=i.operands[operand];if(uses[value]==1&&definitionBlocks[value]==k&&definitionPositions[value]<_cppLoop58Index)this.consuming.push(value);}
 // Adjacent initialization has no opportunity to expose the temporary itself.
 // Los endBorrow intermedios solo cierran préstamos: no exponen el temporal (#241).
 let previous:number=_cppLoop58Index-1;while(previous>=0&&_cppLoop58Input[previous].op=="endBorrow")previous=previous-1;
 if(i.op=="store"&&i.operands.length==1&&uses[i.operands[0]]==1&&previous>=0&&_cppLoop58Input[previous].result==i.operands[0]){
- _cppLoop58Result.push(this.place(f,i.place)+".set(v"+numberToString(i.operands[0])+".take());");continue;
+ // Un valor recién calculado se guarda sin pasar por el temporal. Solo en una variable entera:
+ // en a[i] o a.b, calcular el valor podría cambiar el sitio al que apunta.
+ const direct:string=f.places[i.place].base<0?this.forwardable(f,_cppLoop58Input[previous],_cppLoop58Result):"";
+ if(direct!=""){this.dropForwarded(_cppLoop58Result);forwarded[i.operands[0]]=true;}
+ _cppLoop58Result.push(this.place(f,i.place)+".set("+(direct!=""?direct:"v"+numberToString(i.operands[0])+".take()")+");");continue;
 }
-if(i.op=="load"&&i.result>=0&&uses[i.result]==1&&i.place>=0&&f.places[i.place].kind!="index"&&this.project.types[f.values[i.result]]=="string"){
+if((i.op=="load"||i.op=="move")&&i.result>=0&&uses[i.result]==1&&i.place>=0&&f.places[i.place].kind!="index"&&this.project.types[f.values[i.result]]=="string"){
  // load s; (constantes/cargas de otros lugares); binary +; store s  =>  s.append(x)
  let q:number=_cppLoop58Index+1;
- while(q<_cppLoop58Input.length&&(_cppLoop58Input[q].op=="constant"||(_cppLoop58Input[q].op=="load"&&_cppLoop58Input[q].place>=0&&_cppLoop58Input[q].place!=i.place&&f.places[_cppLoop58Input[q].place].kind!="index")))q=q+1;
+ while(q<_cppLoop58Input.length&&(_cppLoop58Input[q].op=="constant"||((_cppLoop58Input[q].op=="load"||_cppLoop58Input[q].op=="move")&&_cppLoop58Input[q].place>=0&&_cppLoop58Input[q].place!=i.place&&f.places[_cppLoop58Input[q].place].kind!="index")))q=q+1;
  if(q+1<_cppLoop58Input.length){
   const add:rc<IrInstruction>=_cppLoop58Input[q];const st:rc<IrInstruction>=_cppLoop58Input[q+1];
   if(add.op=="binary"&&add.text=="+"&&add.operands.length==2&&add.operands[0]==i.result&&add.operands[1]!=i.result&&uses[add.result]==1&&this.project.types[f.values[add.operands[1]]]=="string"&&this.project.types[f.values[add.result]]=="string"&&st.op=="store"&&st.place==i.place&&st.operands.length==1&&st.operands[0]==add.result){
@@ -1035,7 +1065,7 @@ if(i.op=="load"&&i.result>=0&&uses[i.result]==1&&i.place>=0&&f.places[i.place].k
   }
  }
 }
-if(i.op=="load"&&i.result>=0&&uses[i.result]==1&&i.place>=0&&f.places[i.place].kind!="index"&&_cppLoop58Index+1<_cppLoop58Input.length){
+if((i.op=="load"||i.op=="move")&&i.result>=0&&uses[i.result]==1&&i.place>=0&&f.places[i.place].kind!="index"&&_cppLoop58Index+1<_cppLoop58Input.length){
  const next:rc<IrInstruction>=_cppLoop58Input[_cppLoop58Index+1];
  const kind:string=this.shape(i.typeId).kind;
  if(next.op=="property"&&["length","size"].includes(next.text)&&next.operands.length==1&&next.operands[0]==i.result&&(kind=="array"||kind=="fixedArray"||this.project.types[i.typeId]=="string")){
@@ -1047,9 +1077,20 @@ _cppLoop58Result.push(this.instruction(f,i,k));continue;
 }
 let lines=_cppLoop58Result;const ret=f.asynchronous||f.generator?"co_return":"return";
       switch(b.terminator) {
-        case "jump":lines.push(this.rangeJump(f,k,b.targets[0]));break;
+        case "jump":{
+          const returned:string=f.asynchronous||f.generator?"":this.returnedHere(f,b.targets[0],lines);
+          if(returned!=""){lines.pop();lines.push(`return ${returned};`);}else lines.push(this.rangeJump(f,k,b.targets[0]));break;
+        }
         case "branch":lines.push(`if(v${b.value}.get())${this.rangeJump(f,k,b.targets[0])}else ${this.rangeJump(f,k,b.targets[1])}`);break;
-        case "return":lines.push(`${ret}${b.value<0?"":` v${b.value}.${this.shape(f.values[b.value]).resource?"take":"get"}()`};`);break;
+        case "return":{
+          // Nadie vuelve a leer lo que se devuelve: se mueve, o se devuelve la expresión misma.
+          let direct:string="";
+          if(b.value>=0&&!f.asynchronous&&!f.generator&&uses[b.value]==1&&definitionBlocks[b.value]==k){
+            direct=this.forwardable(f,b.instructions[definitionPositions[b.value]],lines);
+            if(direct!=""){this.dropForwarded(lines);forwarded[b.value]=true;}
+          }
+          lines.push(`${ret}${b.value<0?"":direct!=""?` ${direct}`:` v${b.value}.take()`};`);break;
+        }
         case "suspend": {
           const result=this.shape(f.values[b.value]).arguments[0];
           lines.push(this.project.types[result]=="void"?`co_await v${b.value}.take();`:`await${k}.set(co_await v${b.value}.take());`);
@@ -1065,6 +1106,13 @@ ${lines.join("\n")}`);continue;
 }
 this.rangeFast=-1;
 const blocks=_cppLoop1Result;
+let _cppLoop35Result:string[]=[];
+const _cppLoop35Input:number[]=f.values;
+for(let k:number=0;k<_cppLoop35Input.length;k=k+1){
+const t:number=_cppLoop35Input[k];
+if(this.inlined[k]==""&&!forwarded[k])_cppLoop35Result.push(`ets::ir::Local<${this.cppTypeId(t)}> v${k};`);continue;
+}
+let values=_cppLoop35Result;
     return `${this.rangeLoops.length>0?"ETS_VECTORIZE ":""}${this.signature(f,index)} {
 ${[...locals,...values,...awaited,...initialize,"goto b0;",...blocks].join("\n")}
 }`;
@@ -1083,7 +1131,7 @@ let _cppLoop36Result:string[]=[];
 const _cppLoop36Input:number[]=s.fields;
 for(let k:number=0;k<_cppLoop36Input.length;k=k+1){
 const t:number=_cppLoop36Input[k];
-_cppLoop36Result.push(`ets::ir::Slot<${this.cppTypeId(t)}> f${k};`);continue;
+_cppLoop36Result.push(`ets::ir::Field<${this.cppTypeId(t)}> f${k};`);continue;
 }
 // Recorrido de campos por nombre (estatic:json): f("nombre", campo).
 let visits:string[]=[];
@@ -1489,7 +1537,7 @@ for(let _cppLoop70Index:number=0;_cppLoop70Index<_cppLoop70Input.length;_cppLoop
 const p:rc<IrPlace>=_cppLoop70Input[_cppLoop70Index];
 if(p.parameter){_cppLoop70Result.push(p);continue;}
 }
-if(i.op!="load"||i.result!=b.value||i.result<0||i.result>=f.values.length||f.values[i.result]!=f.returns||i.typeId!=f.returns||i.place<0||i.place>=f.places.length||!f.places[i.place].parameter||f.places[i.place].typeId!=f.returns||_cppLoop70Result.length!=1)this.fail("@cppgen: cuerpo de identidad requerido",a.source);}
+if((i.op!="load"&&i.op!="move")||i.result!=b.value||i.result<0||i.result>=f.values.length||f.values[i.result]!=f.returns||i.typeId!=f.returns||i.place<0||i.place>=f.places.length||!f.places[i.place].parameter||f.places[i.place].typeId!=f.returns||_cppLoop70Result.length!=1)this.fail("@cppgen: cuerpo de identidad requerido",a.source);}
    }
    if(!matched)this.fail("@cppgen: destino inexistente",a.source);
   }
