@@ -66,6 +66,8 @@ export class IrCppGenerator {
   // Excepciones (#533): si el programa lanza o captura, el tipo de lo que lanza y los bloques que se emiten de una función con try.
   throws:boolean;errorType:number;reachedBlocks:boolean[];
   loose:number[]=[];
+  // Variables de la función que viven en una celda compartida con sus closures.
+  cells:number[]=[];scopedCells:number[]=[];
   inlined:string[];
   // Variable a la que va a parar otra que solo hace de puente (planBridges); -1 si es ella misma.
   bridges:number[];crossed:number[];
@@ -476,6 +478,7 @@ const branches=_cppLoop5Result.join("");
     const p=f.places[id];if(id<0||id>=f.places.length)this.fail(`Place inexistente: ${id}`,f.source);
     if(p.global>=0)return `${this.globalName(p.global)}`;
     if(p.kind=="local")return id<this.bridges.length&&this.bridges[id]>=0?this.place(f,this.bridges[id]):`p${id}`;
+    if(p.kind=="capture"&&f.captureModes[p.field]=="shared")return `c${p.field}`;
     if(p.kind=="capture")return `ets::ir::view(${f.captureModes[p.field]=="reference"?`*c${p.field}`:`c${p.field}`})`;
     const parent=f.places[p.base];const  raw=`${this.place(f,p.base)}.get()`;
     if(this.looseField(f,id)){if(!this.loose.includes(id))this.loose.push(id);return `(loose${id}.set(${this.looseRead(f,id)}),ets::ir::view(loose${id}.get()))`;}
@@ -518,7 +521,7 @@ let _cppLoop63Result:string[]=[];
 const _cppLoop63Input:number[]=i.operands;
 for(let k:number=0;k<_cppLoop63Input.length;k=k+1){
 const _:number=_cppLoop63Input[k];
-_cppLoop63Result.push(`c${k}=${this.operand(f,i,k)}`);continue;
+_cppLoop63Result.push(`c${k}=${target.captureModes[k]=="shared"?this.place(f,this.findDefinition(f,i.operands[k]).place)+".handle()":this.operand(f,i,k)}`);continue;
 }
 const captures=_cppLoop63Result.join(",");
         // Un parámetro prestado ya es una referencia: reenviarlo con
@@ -587,6 +590,8 @@ return `[fn=${direct!=""?direct:this.operand(f,i,k,false)}](${_cppLoop68Result.j
       case "move": value=this.looseField(f,i.place)?this.looseRead(f,i.place):`${this.place(f,i.place)}.take()`;break;
       case "borrow": case "address": value=`std::addressof(${this.place(f,i.place)}.get())`;break;
       case "store": if(this.looseField(f,i.place))return this.looseWrite(f,i.place,this.operand(f,i,0),i.source);return `${this.place(f,i.place)}.set(${this.operand(f,i,0)});`;
+      case "share": return "";
+      case "cell": return i.text=="parameter"?"":`${this.place(f,i.place)}.${i.text=="copy"?"copy":"renew"}();`;
       case "dropRemaining": return `${this.place(f,i.place)}.drop();`;
       case "dropValue": return `v${i.operands[0]}.drop();`;
       case "endBorrow": return `// end lease ${i.lease}; statically verified, no runtime ownership`;
@@ -879,7 +884,7 @@ let _cppLoop24Result:string[]=[];
 const _cppLoop24Input:number[]=f.captureTypes;
 for(let k:number=0;k<_cppLoop24Input.length;k=k+1){
 const t:number=_cppLoop24Input[k];
-_cppLoop24Result.push(`${this.cppTypeId(t)}${f.captureModes[k]=="reference"?"*":""} c${k}`);continue;
+_cppLoop24Result.push(f.captureModes[k]=="shared"?`ets::ir::Cell<${this.cppTypeId(t)}> c${k}`:`${this.cppTypeId(t)}${f.captureModes[k]=="reference"?"*":""} c${k}`);continue;
 }
 {
 let _cppLoop40Result:string[]=[];
@@ -1163,16 +1168,17 @@ const call=native+"("+_cppLoop57Result.join(",")+")";
     for(const place of f.places)if(place.index>=0)uses[place.index]+=1;
     for(const value of f.frameValues)uses[value]+=1;
     this.planBridges(f,uses);
+this.cells=[];this.scopedCells=[];for(const block of f.blocks)for(const operation of block.instructions)if(operation.op=="cell"&&!this.cells.includes(operation.place)){this.cells.push(operation.place);if(operation.text=="scoped")this.scopedCells.push(operation.place);}
 let order:number=0;const viewed:number[]=[];
 let _cppLoop17Result:string[]=[];
 const _cppLoop17Input:rc<IrPlace>[]=f.places;
 for(let k:number=0;k<_cppLoop17Input.length;k=k+1){
 const p:rc<IrPlace>=_cppLoop17Input[k];
 // Un parámetro por valor ya es de la función: se usa en su sitio en vez de moverlo a otra variable.
-const inPlace:boolean=p.parameter&&!f.asynchronous&&!f.generator&&this.ownLocal(f,k)&&!this.numeric(p.typeId)&&this.project.types[p.typeId]!="boolean"&&!["ref","constRef","enum"].includes(this.shape(p.typeId).kind);
+const inPlace:boolean=p.parameter&&!this.cells.includes(k)&&!f.asynchronous&&!f.generator&&this.ownLocal(f,k)&&!this.numeric(p.typeId)&&this.project.types[p.typeId]!="boolean"&&!["ref","constRef","enum"].includes(this.shape(p.typeId).kind);
 if(p.parameter)order=order+1;
 if(inPlace)viewed.push(k);
-{const _cppLoop17Part:string[]=p.kind=="local"&&p.global<0&&(k>=this.bridges.length||this.bridges[k]<0)?[inPlace?`ets::ir::View<${this.cppTypeId(p.typeId)}> p${k}{std::addressof(a${order-1})};`:`ets::ir::${p.lent?"Lent":"Local"}<${this.cppTypeId(p.typeId)}> p${k};`]:[];for(const _cppLoop17Item of _cppLoop17Part)_cppLoop17Result.push(_cppLoop17Item);continue;}
+{const _cppLoop17Part:string[]=p.kind=="local"&&p.global<0&&(k>=this.bridges.length||this.bridges[k]<0)?[inPlace?`ets::ir::View<${this.cppTypeId(p.typeId)}> p${k}{std::addressof(a${order-1})};`:`ets::ir::${p.lent?"Lent":this.scopedCells.includes(k)?"ScopedCell":this.cells.includes(k)?"Cell":"Local"}<${this.cppTypeId(p.typeId)}> p${k};`]:[];for(const _cppLoop17Item of _cppLoop17Part)_cppLoop17Result.push(_cppLoop17Item);continue;}
 }
 const locals=_cppLoop17Result;
     
