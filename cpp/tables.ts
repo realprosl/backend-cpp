@@ -60,7 +60,7 @@ if(base=="!Date")return ["now", "utc"].includes(method);
 if(base=="!String")return ["fromCharCode", "fromCodePoint"].includes(method);
 if(base=="!Array")return ["isArray", "from", "of"].includes(method);
 if(base=="!Object")return ["keys", "values", "entries"].includes(method);
-if(base=="!Promise")return ["all", "race", "any", "allSettled", "resolve"].includes(method);
+if(base=="!Promise")return ["all", "race", "any", "allSettled", "resolve", "settle", "new"].includes(method);
 if(base=="!JSON")return ["parse", "stringify", "parseValue", "stringifyBool", "stringifyNumber", "stringifyValue"].includes(method);
 if(base=="Console")return ["log", "info", "debug", "trace", "warn", "error"].includes(method);
 return false;}
