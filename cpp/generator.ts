@@ -627,7 +627,8 @@ let  fields=_cppLoop30Result;
       case "none": value=`${T}::none()`;break;
       case "some": value=`${T}::some(${this.operand(f,i,0)})`;break;
       case "result": value=`${T}::${i.text=="Err"?"failure":"success"}(${this.operand(f,i,0)})`;break;
-      case "isPresent": value=`${this.deref(this.operand(f,i,0),f.values[i.operands[0]])}.isPresent()`;break;
+      case "isPresent": value=`${this.deref(this.operand(f,i,0),f.values[i.operands[0]])}.isPresent()`;
+        if(i.text!="")value=`ets::ir::required(${value},${quoteCpp(i.text)})`;break;
       case "unwrap": value=`(${this.deref(this.operand(f,i,0),f.values[i.operands[0]])}).value()`;break;
       case "property": {
         const input=this.deref(this.operand(f,i,0,false),f.values[i.operands[0]]);const  inputId=this.inner(f.values[i.operands[0]]);const  shape=this.shape(inputId);
