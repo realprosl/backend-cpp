@@ -312,7 +312,7 @@ this.headers.add(_cppLoop51Result?"runtime/ets_http_drogon.hpp":"runtime/ets_htt
     if(this.project.types[to]=="string"&&this.project.types[from]=="bigint")return `ets::bigint_toString(${value})`;
     if(this.project.types[to]=="string")return a.numericKind=="integer"?`std::to_string(${value})`:`ets::concat(${value})`;
     if(b.kind=="Optional"&&a.kind!="Optional")return `${T}::some(${this.convert(value,from,b.arguments[0])})`;
-    if(a.kind=="Optional"&&b.kind=="Optional")return `([&](){auto input=${value};if(input.isPresent())return ${T}::some(${this.convert(this.shape(a.arguments[0]).resource?"std::move(input).value()":"input.value()",a.arguments[0],b.arguments[0])});return ${T}::none();}())`;
+    if(a.kind=="Optional"&&b.kind=="Optional")return `([&](){auto input=${value};if(input.isPresent())return ${T}::some(${this.convert(this.shape(a.arguments[0]).resource?"std::move(input).value()":"input.value()",a.arguments[0],b.arguments[0])});return ${T}::empty(input);}())`;
     if(a.kind=="Result"&&b.kind=="Result")return `([&](){auto input=${value};if(input.isOk())return ${T}::success(${this.convert(this.shape(a.arguments[0]).resource?"std::move(input).value()":"input.value()",a.arguments[0],b.arguments[0])});return ${T}::failure(input.error());}())`;
     if(["tuple","pack"].includes(a.kind)&&["tuple","pack"].includes(b.kind)){
 let _cppLoop13Result:string[]=[];
@@ -690,11 +690,11 @@ let  fields=_cppLoop30Result;
         for(let k=0;k<shape.fields.length;k=k+1)if(!i.names.includes(shape.names[k])&&this.shape(shape.fields[k]).kind=="Optional")fields.push(`out.f${k}.set(${this.cppTypeId(shape.fields[k])}::none());`);
         value=this.widened(i.typeId)?this.wrapOwn(i.typeId,`([&](){${this.concreteType(i.typeId)} out;${fields.join("")}return out;}())`):`([&](){${T} out;${fields.join("")}return out;}())`;break;
       }
-      case "none": value=`${T}::none()`;break;
+      case "none": value=`${T}::${i.text=="null"?"null":i.text=="missing"?"missing":"none"}()`;break;
       case "some": value=`${T}::some(${this.operand(f,i,0)})`;break;
       case "result": value=`${T}::${i.text=="Err"?"failure":"success"}(${this.operand(f,i,0)})`;break;
-      case "isPresent": value=`${this.deref(this.operand(f,i,0),f.values[i.operands[0]])}.isPresent()`;
-        if(i.text!="")value=`ets::ir::required(${value},${quoteCpp(i.text)})`;break;
+      case "isPresent": value=`${this.deref(this.operand(f,i,0),f.values[i.operands[0]])}.${i.text=="?null"?"isNull":i.text=="?undefined"?"isUndefined":"isPresent"}()`;
+        if(i.text!=""&&!i.text.startsWith("?"))value=`ets::ir::required(${value},${quoteCpp(i.text)})`;break;
       case "unwrap": value=`(${this.deref(this.operand(f,i,0),f.values[i.operands[0]])}).value()`;break;
       case "property": {
         const input=this.deref(this.operand(f,i,0,false),f.values[i.operands[0]]);const  inputId=this.inner(f.values[i.operands[0]]);const  shape=this.shape(inputId);
@@ -1518,7 +1518,8 @@ let  T=this.cppTypeId(i.typeId);
     if(["ok","resultOk","err","resultErr"].includes(name))return `${T}::${["err","resultErr"].includes(name)?"failure":"success"}(${this.operand(f,i,0)})`;
     if(name=="optionalIsPresent")return `(${this.operand(f,i,0)}).isPresent()`;
     if(name=="optionalValueOr")return `(${this.operand(f,i,0)}).valueOr(${this.operand(f,i,1)})`;
-    if(name=="String")return `ets::stringify_any(${this.operand(f,i,0)})`;
+    if(name=="String"){this.headers.add("runtime/ets_number.hpp");return `ets::to_text(${this.operand(f,i,0)})`;}
+    if(name=="Number"){this.headers.add("runtime/ets_number.hpp");return `ets::to_number(${this.operand(f,i,0)})`;}
     if(name=="Symbol"){this.headers.add("runtime/ets_symbol.hpp");return `ets::symbol_create(${this.runtimeArguments(f,i)})`;}
     if(name=="BigInt"){this.headers.add("runtime/ets_bigint.hpp");return `ets::bigint_from(${this.runtimeArguments(f,i)})`;}
     if(name=="booleanToString")return `std::string(${this.operand(f,i,0)}?"true":"false")`;
@@ -1599,7 +1600,7 @@ return `(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}).${met
   }
   if(base=="!Array"){
     // Array.isArray / Array.of / Array.from con el tipo del resultado explícito.
-    const R:string=this.cppTypeId(i.typeId);
+    const R:string=this.cppTypeId(i.typeId);this.headers.add("runtime/ets_collections.hpp");
     if(method=="isArray")return `ets_is_array(${this.operand(f,i,0)})`;
     if(method=="of")return `ets_array_of<${R}>(${this.operandList(f,i,0).slice(1)})`;
     return i.operands.length>1?`ets_array_from<${R}>(${this.operand(f,i,0)},${this.callback(f,i,1)})`:`ets_array_from<${R}>(${this.operand(f,i,0)})`;
@@ -1939,7 +1940,8 @@ if(this.shared&&this.dlExports.length==0)this.fail("--shared necesita al menos u
 if(this.shared&&this.project.workers.length>0)this.fail("--shared no admite new Worker");
 if(this.project.workers.length>0)this.backends.libuv=true;
 const workers:boolean=this.project.workers.length>0;
-const main=this.shared?`__attribute__((constructor)) static void ets_dl_load(){${_cppLoop71Result.join("")}}\n__attribute__((destructor)) static void ets_dl_unload(){${_cppLoop72Result.join("")}}\n${this.dlWrappers()}`:`${workers?this.workerProgram():""}static int ets_program(){${workers?"ets_worker_lib::program=&ets_worker_program;ets_worker_lib::finalize=&ets_worker_finish;":""}${_cppLoop71Result.join("")}${workers?"ets::workers::runUntilIdle();":`${this.backends.libuv?"ets::defaultEventLoop.drainDetached();":""}${_cppLoop20Result?"ets::defaultEventLoop.runTimers();":""}`}${_cppLoop72Result.join("")}${this.processIo?"ets::runProcessIo();":""}${workers?"ets_worker_lib::finish();":""}return 0;}\n${this.uncaught()}int main(int argc,char** argv){ets_argc=argc;ets_argv=argv;${this.throws?"std::set_terminate(ets_uncaught);":""}return ets_run_main(ets_program);}`;
+// Un programa que usa null lo distingue de undefined al escribirlo y compararlo.
+const main=(this.project.nulls?"static const bool ets_null_mode=(ets::null_aware=true);\n":"")+(this.shared?`__attribute__((constructor)) static void ets_dl_load(){${_cppLoop71Result.join("")}}\n__attribute__((destructor)) static void ets_dl_unload(){${_cppLoop72Result.join("")}}\n${this.dlWrappers()}`:`${workers?this.workerProgram():""}static int ets_program(){${workers?"ets_worker_lib::program=&ets_worker_program;ets_worker_lib::finalize=&ets_worker_finish;":""}${_cppLoop71Result.join("")}${workers?"ets::workers::runUntilIdle();":`${this.backends.libuv?"ets::defaultEventLoop.drainDetached();":""}${_cppLoop20Result?"ets::defaultEventLoop.runTimers();":""}`}${_cppLoop72Result.join("")}${this.processIo?"ets::runProcessIo();":""}${workers?"ets_worker_lib::finish();":""}return 0;}\n${this.uncaught()}int main(int argc,char** argv){ets_argc=argc;ets_argv=argv;${this.throws?"std::set_terminate(ets_uncaught);":""}return ets_run_main(ets_program);}`);
     
 let _cppLoop18Result:string[]=[];
 const _cppLoop18Input:rc<IrType>[]=this.project.typeDefinitions;
