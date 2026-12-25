@@ -142,8 +142,8 @@ export class IrCppGenerator {
       case "literal": return this.cppTypeId(s.discriminatorType);
       case "enum": return this.cppTypeId(a[0]);
       case "ptr": case "constPtr": return `std::unique_ptr<${s.kind=="constPtr"?"const ":""}${this.cppTypeId(a[0])}>`;
-      case "rc": case "constRc": return `std::shared_ptr<${s.kind=="constRc"?"const ":""}${this.cppTypeId(a[0])}>`;
-      case "weak": return `std::weak_ptr<${this.cppTypeId(a[0])}>`;
+      case "rc": case "constRc": if(this.isInterface(a[0]))return `ets::ir::Shared<${s.kind=="constRc"?"const ":""}${this.cppTypeId(a[0])}>`;return `std::shared_ptr<${s.kind=="constRc"?"const ":""}${this.cppTypeId(a[0])}>`;
+      case "weak": if(this.isInterface(a[0]))return `ets::ir::WeakShared<${this.cppTypeId(a[0])}>`;return `std::weak_ptr<${this.cppTypeId(a[0])}>`;
       case "WeakMap": this.headers.add("runtime/ets_weak.hpp");return `ets::WeakMap<${this.cppTypeId(a[0])},${this.cppTypeId(a[1])}>`;
       case "WeakSet": this.headers.add("runtime/ets_weak.hpp");return `ets::WeakSet<${this.cppTypeId(a[0])}>`;
       case "ref": case "constRef": return `${s.kind=="constRef"?"const ":""}${this.cppTypeId(a[0])}*`;
@@ -239,13 +239,16 @@ return `ets::${s.kind}<${_cppLoop76Result.join(",")}>`;}
     if(actual<0||!["ref","constRef"].includes(this.shape(actual).kind)) this.fail("Un parámetro prestado exige un argumento prestado",i.source);
     return this.dereferenceIfBorrowed(this.operand(f,i,k,false),formal);
   }
-  isInterface(id:number):boolean { return ["interface","intersection"].includes(this.shape(id).kind)&&this.shape(id).methods.length>0; }
+  isInterface(id:number):boolean { return ["interface","intersection"].includes(this.shape(id).kind)&&(this.shape(id).methods.length>0||this.shape(id).variants.length>0); }
+  // Interfaz solo con campos que además guarda clases compartidas: su propio registro es una alternativa más.
+  widened(id:number):boolean { return this.shape(id).variants.includes(id); }
+  concreteType(alt:number):string { return this.widened(alt)?`${this.typeName(alt)}_Own`:this.cppTypeId(alt); }
   interfaceVariant(id:number):string { {
 let _cppLoop37Result:string[]=[];
 const _cppLoop37Input:number[]=this.shape(id).variants;
 for(let _cppLoop37Index:number=0;_cppLoop37Index<_cppLoop37Input.length;_cppLoop37Index=_cppLoop37Index+1){
 const t:number=_cppLoop37Input[_cppLoop37Index];
-_cppLoop37Result.push(`ets::ir::Box<${this.cppTypeId(t)}>`);continue;
+_cppLoop37Result.push(`ets::ir::Box<${this.concreteType(t)}>`);continue;
 }
 return `std::variant<${this.shape(id).variants.length>0?_cppLoop37Result.join(","):"std::monostate"}>`;} }
   httpServer():void {{
@@ -288,6 +291,12 @@ this.headers.add(_cppLoop51Result?"runtime/ets_http_drogon.hpp":"runtime/ets_htt
     if(this.project.types[to]=="never")return "ets::Never{}";
     if(from==to)return value;
     const a=this.shape(from);const  b=this.shape(to);const  T=this.cppTypeId(to);
+    if(["rc","constRc"].includes(a.kind)&&["rc","constRc"].includes(b.kind)&&a.arguments[0]!=b.arguments[0]){
+      const source:number=a.arguments[0];const target:number=b.arguments[0];
+      if(this.isInterface(target)&&(!this.isInterface(source)||this.shape(target).variants.includes(source)&&!this.widened(source)))return `${T}::of(${value})`;
+      if(this.isInterface(target))return `${T}::from(${value})`;
+      return `(${value}).template as<${b.kind=="constRc"?"const ":""}${this.concreteType(target)}>()`;
+    }
     if(a.kind=="rc"&&(b.kind=="constRc"||b.kind=="weak"))return T+"("+value+")";
     // Un literal de tipo se materializa como su primitivo: el valor concreto
     // ya lo garantiza el checker, asi que la conversion es la identidad.
@@ -350,21 +359,11 @@ const branches=_cppLoop12Result.join("");
         return `([&](){auto source=${value};return std::visit([&](auto&& input)->${T}{${branches}else std::abort();},source.data);}())`;
       }
       if(this.isInterface(from))return `([&](){auto source=${value};return std::visit([&](auto&& box)->${T}{using B=std::remove_cvref_t<decltype(box)>;if constexpr(std::is_same_v<B,std::monostate>)std::abort();else return ${T}{${this.interfaceVariant(to)}{std::move(box)}};},source.data);}())`;
+      if(this.widened(to)&&!b.variants.includes(from)&&this.record(from))return this.wrapOwn(to,this.copyFields(value,from,to));
       if(!b.variants.includes(from))this.fail("Implementación concreta ausente del contrato de interfaz");
-      return `${T}{${this.interfaceVariant(to)}{std::in_place_type<ets::ir::Box<${this.cppTypeId(from)}>>,${value}}}`;
+      return `${T}{${this.interfaceVariant(to)}{std::in_place_type<ets::ir::Box<${this.concreteType(from)}>>,${value}}}`;
     }
-    if(this.record(from)&&this.record(to)) {
-      
-let _cppLoop10Result:string[]=[];
-const _cppLoop10Input:string[]=b.names;
-for(let k:number=0;k<_cppLoop10Input.length;k=k+1){
-const name:string=_cppLoop10Input[k];
-const at=arrayIndex(a.names,name);if(at<0&&this.shape(b.fields[k]).kind=="Optional"){_cppLoop10Result.push(`out.f${k}.set(${this.cppTypeId(b.fields[k])}::none());`);continue;}
-if(at<0)this.fail(`Campo ausente en conversión: ${name}`);_cppLoop10Result.push(`out.f${k}.set(${this.convert(`${this.field("input",from,at)}.${this.shape(a.fields[at]).resource?"take":"get"}()`,a.fields[at],b.fields[k])});`);continue;
-}
-let fields=_cppLoop10Result;
-      return `([&](){auto input=${value};${T} out;${fields.join("")}return out;}())`;
-    }
+    if(this.record(from)&&this.record(to))return this.copyFields(value,from,to);
     if(a.kind=="function"&&b.kind=="function") {
       let args=b.arguments.slice(0,-1);let  ret=b.arguments[b.arguments.length-1];
       
@@ -389,6 +388,21 @@ return `([fn=${value}](${_cppLoop56Result.join(",")})mutable->${this.cppTypeId(r
     if(a.kind=="ref"&&b.kind=="constRef"&&a.arguments[0]==b.arguments[0])return value;
     return this.fail(`Conversión C++ no soportada: ${this.project.types[from]} → ${this.project.types[to]}`);
   }
+  // El registro propio de una interfaz: ${T} salvo que también guarde clases.
+  copyFields(value:string,from:number,to:number):string {
+    const a=this.shape(from);const b=this.shape(to);const T=this.concreteType(to);
+    {
+let _cppLoop10Result:string[]=[];
+const _cppLoop10Input:string[]=b.names;
+for(let k:number=0;k<_cppLoop10Input.length;k=k+1){
+const name:string=_cppLoop10Input[k];
+const at=arrayIndex(a.names,name);if(at<0&&this.shape(b.fields[k]).kind=="Optional"){_cppLoop10Result.push(`out.f${k}.set(${this.cppTypeId(b.fields[k])}::none());`);continue;}
+if(at<0)this.fail(`Campo ausente en conversión: ${name}`);_cppLoop10Result.push(`out.f${k}.set(${this.convert(`${this.field("input",from,at)}.${this.shape(a.fields[at]).resource?"take":"get"}()`,a.fields[at],b.fields[k])});`);continue;
+}
+let fields=_cppLoop10Result;
+      return `([&](){auto input=${value};${T} out;${fields.join("")}return out;}())`;
+    }
+  }
   // Un campo de interfaz que alguna clase no tiene (es opcional) o guarda con otro tipo
   // (legs: number donde la interfaz pide legs?: number). No hay un sitio común al que apuntar:
   // se lee convirtiendo el valor de cada clase.
@@ -403,17 +417,28 @@ return `([fn=${value}](${_cppLoop56Result.join(",")})mutable->${this.cppTypeId(r
     for(const b of f.blocks)for(const i of b.instructions)if(i.place>=0&&(i.op=="store"||i.op=="dropRemaining"||((i.op=="borrow"||i.op=="address")&&this.shape(i.typeId).kind!="constRef"))){
       let at:number=i.place;
       while(at>=0){
-        if(this.looseField(f,at)){const s=this.shape(f.places[f.places[at].base].typeId);this.fail(`El campo '${s.names[f.places[at].field]}' solo se puede leer a través de la interfaz: alguna de las clases que la cumplen no lo tiene o lo declara con otro tipo`,i.source);}
+        if(this.looseField(f,at)&&!(at==i.place&&i.op=="store"&&this.looseWritable(f,at))){const s=this.shape(f.places[f.places[at].base].typeId);this.fail(`El campo '${s.names[f.places[at].field]}' solo se puede leer a través de la interfaz: alguna de las clases que la cumplen no lo tiene o lo declara con otro tipo`,i.source);}
         at=f.places[at].kind=="field"||f.places[at].kind=="index"||f.places[at].kind=="checkedView"?f.places[at].base:-1;
       }
     }
+  }
+  looseWritable(f:constRef<IrFunction>,place:number):boolean {
+    const p=f.places[place];const s=this.shape(f.places[p.base].typeId);
+    for(const alt of s.variants){const at:number=arrayIndex(this.shape(alt).names,s.names[p.field]);if(at>=0&&this.shape(alt).fields[at]==s.fields[p.field])return true;}
+    return false;
+  }
+  // Se escribe en el campo si la clase lo tiene; si no, no hay dónde: se dice y termina.
+  looseWrite(f:constRef<IrFunction>,place:number,value:string,source:rc<IrSource>):string {
+    const p=f.places[place];const s=this.shape(f.places[p.base].typeId);const name:string=s.names[p.field];let branches:string="";
+    for(const alt of s.variants){const at:number=arrayIndex(this.shape(alt).names,name);if(at>=0&&this.shape(alt).fields[at]==s.fields[p.field])branches=branches+`if constexpr(std::is_same_v<B,ets::ir::Box<${this.concreteType(alt)}>>)box.get().f${at}.set(${value});else `;}
+    return `std::visit([&](auto& box){using B=std::remove_cvref_t<decltype(box)>;${branches}ets::ir::required(false,${quoteCpp(source.file+": no se puede asignar '"+name+"' a través de la interfaz: la clase del objeto no declara ese campo, o lo declara con otro tipo")});},(${this.place(f,p.base)}.get()).data);`;
   }
   looseRead(f:constRef<IrFunction>,place:number):string {
     const p=f.places[place];const s=this.shape(f.places[p.base].typeId);const T:string=this.cppTypeId(s.fields[p.field]);let branches:string="";
     for(const alt of s.variants){
       const shape=this.shape(alt);const at:number=arrayIndex(shape.names,s.names[p.field]);
       const value:string=at<0?`${T}::none()`:this.convert(`box.get().f${at}.get()`,shape.fields[at],s.fields[p.field]);
-      branches=branches+`if constexpr(std::is_same_v<B,ets::ir::Box<${this.cppTypeId(alt)}>>)return ${value};else `;
+      branches=branches+`if constexpr(std::is_same_v<B,ets::ir::Box<${this.concreteType(alt)}>>)return ${value};else `;
     }
     return `std::visit([&](auto& box)->${T}{using B=std::remove_cvref_t<decltype(box)>;${branches}std::abort();},(${this.place(f,p.base)}.get()).data)`;
   }
@@ -426,10 +451,10 @@ let _cppLoop7Result:string[]=[];
 const _cppLoop7Input:number[]=s.variants;
 for(let k:number=0;k<_cppLoop7Input.length;k=k+1){
 const alt:number=_cppLoop7Input[k];
-const shape=this.shape(alt);const field=arrayIndex(shape.names,name);if(field<0||shape.fields[field]!=fieldType)this.fail(`Campo de interfaz incompatible: ${name}`);_cppLoop7Result.push(`${k>0?"else ":""}if constexpr(std::is_same_v<B,ets::ir::Box<${this.cppTypeId(alt)}>>)return box.get().f${field};`);continue;
+const shape=this.shape(alt);const field=arrayIndex(shape.names,name);if(field<0||shape.fields[field]!=fieldType)this.fail(`Campo de interfaz incompatible: ${name}`);_cppLoop7Result.push(`${k>0?"else ":""}if constexpr(std::is_same_v<B,ets::ir::Box<${this.concreteType(alt)}>>)return box.get().f${field};`);continue;
 }
 const branches=_cppLoop7Result.join("");
-      return `std::visit([](auto& box)->std::conditional_t<std::is_const_v<std::remove_reference_t<decltype((${base}))>>,const ets::ir::Field<${this.cppTypeId(fieldType)}>&,ets::ir::Field<${this.cppTypeId(fieldType)}>&>{using B=std::remove_cvref_t<decltype(box)>;${branches}${branches!=""?"else ":""}std::abort();},(${base}).data)`;
+      return `std::visit([](auto& box)->std::conditional_t<std::is_const_v<std::remove_reference_t<decltype(box)>>,const ets::ir::Field<${this.cppTypeId(fieldType)}>&,ets::ir::Field<${this.cppTypeId(fieldType)}>&>{using B=std::remove_cvref_t<decltype(box)>;${branches}${branches!=""?"else ":""}std::abort();},(${base}).data)`;
     }
     if(!sumKinds.includes(s.kind))return `(${base}).f${index}`;
     const name=s.names[index];const  alternatives=this.choices(typeId);
@@ -561,7 +586,7 @@ return `[fn=${direct!=""?direct:this.operand(f,i,k,false)}](${_cppLoop68Result.j
       }
       case "move": value=this.looseField(f,i.place)?this.looseRead(f,i.place):`${this.place(f,i.place)}.take()`;break;
       case "borrow": case "address": value=`std::addressof(${this.place(f,i.place)}.get())`;break;
-      case "store": return `${this.place(f,i.place)}.set(${this.operand(f,i,0)});`;
+      case "store": if(this.looseField(f,i.place))return this.looseWrite(f,i.place,this.operand(f,i,0),i.source);return `${this.place(f,i.place)}.set(${this.operand(f,i,0)});`;
       case "dropRemaining": return `${this.place(f,i.place)}.drop();`;
       case "dropValue": return `v${i.operands[0]}.drop();`;
       case "endBorrow": return `// end lease ${i.lease}; statically verified, no runtime ownership`;
@@ -587,7 +612,7 @@ const v:number=_cppLoop67Input[_cppLoop67Index];
 _cppLoop67Result.push(`v${v}.drop();`);continue;
 }
 return [..._cppLoop67Result,..._cppLoop28Result].join("\n");}}
-      case "own": value=`std::${["rc","constRc"].includes(this.shape(i.typeId).kind)?"make_shared":"make_unique"}<${this.cppTypeId(this.shape(i.typeId).arguments[0])}>(${this.operand(f,i,0)})`;break;
+      case "own": value=["rc","constRc"].includes(this.shape(i.typeId).kind)&&this.isInterface(this.shape(i.typeId).arguments[0])?`${T}::own(${this.operand(f,i,0)})`:`std::${["rc","constRc"].includes(this.shape(i.typeId).kind)?"make_shared":"make_unique"}<${this.cppTypeId(this.shape(i.typeId).arguments[0])}>(${this.operand(f,i,0)})`;break;
       case "convert": value=this.convert(this.operand(f,i,0),f.values[i.operands[0]],i.typeId);break;
       case "unary": value=(i.text=="-"&&this.shape(i.typeId).numericKind=="integer"?`ets::ir::sub<${T}>(0,${this.operand(f,i,0)})`:i.text=="~"?`static_cast<${T}>(~static_cast<${this.shape(i.typeId).numericKind=="float"?"std::int64_t":T}>(${this.operand(f,i,0)}))`:`(${i.text}${this.operand(f,i,0)})`);break;
       case "binary": {
@@ -658,7 +683,7 @@ let  fields=_cppLoop30Result;
           const disc=arrayIndex(shape.names,shape.discriminator);if(disc>=0&&!i.names.includes(shape.discriminator))fields.push(`out.f${disc}.set(${this.literal(shape.discriminatorValue,shape.discriminatorType)});`);
         }
         for(let k=0;k<shape.fields.length;k=k+1)if(!i.names.includes(shape.names[k])&&this.shape(shape.fields[k]).kind=="Optional")fields.push(`out.f${k}.set(${this.cppTypeId(shape.fields[k])}::none());`);
-        value=`([&](){${T} out;${fields.join("")}return out;}())`;break;
+        value=this.widened(i.typeId)?this.wrapOwn(i.typeId,`([&](){${this.concreteType(i.typeId)} out;${fields.join("")}return out;}())`):`([&](){${T} out;${fields.join("")}return out;}())`;break;
       }
       case "none": value=`${T}::none()`;break;
       case "some": value=`${T}::some(${this.operand(f,i,0)})`;break;
@@ -839,6 +864,8 @@ return sumKinds.includes(s.kind)&&_cppLoop52Result;}
   }
   output(value:string,id:number):string {
     const s=this.shape(id);if(["ref","constRef"].includes(s.kind))return this.output(`(*(${value}))`,s.arguments[0]);
+    // Un array o un Map compartido se imprime por su contenido.
+    if(["rc","constRc"].includes(s.kind)&&["array","tuple","Map","Set"].includes(this.shape(s.arguments[0]).kind)&&this.printable(s.arguments[0]))return this.output(`(*(${value}))`,s.arguments[0]);
     if(!this.printable(id))this.fail(`Tipo sin contrato de impresión C++: ${this.project.types[id]}`);
     if(["ptr","constPtr","rc","constRc"].includes(s.kind))return `(${value}).get()`;
     if(s.numericKind=="integer"&&s.bits==8)return `static_cast<int>(${value})`;return value;
@@ -1215,14 +1242,14 @@ for(let operand:number=0;operand<i.operands.length;operand=operand+1){const valu
 // El paso de un puente a su variable: las ramas ya han guardado en ella.
 if(i.op=="store"&&this.inlined[i.operands[0]]=="/**/")continue;
 let previous:number=_cppLoop58Index-1;while(previous>=0&&_cppLoop58Input[previous].op=="endBorrow")previous=previous-1;
-if(i.op=="store"&&i.operands.length==1&&this.inlined[i.operands[0]]==""&&uses[i.operands[0]]==1&&previous>=0&&_cppLoop58Input[previous].result==i.operands[0]){
+if(i.op=="store"&&!this.looseField(f,i.place)&&i.operands.length==1&&this.inlined[i.operands[0]]==""&&uses[i.operands[0]]==1&&previous>=0&&_cppLoop58Input[previous].result==i.operands[0]){
  // Un valor recién calculado se guarda sin pasar por el temporal. Solo en una variable entera:
  // en a[i] o a.b, calcular el valor podría cambiar el sitio al que apunta.
  const direct:string=f.places[i.place].base<0?this.forwardable(f,_cppLoop58Input[previous],_cppLoop58Result):"";
  if(direct!=""){this.dropForwarded(_cppLoop58Result);forwarded[i.operands[0]]=true;}
  _cppLoop58Result.push(this.place(f,i.place)+".set("+(direct!=""?direct:"v"+numberToString(i.operands[0])+".take()")+");");continue;
 }
-if((i.op=="load"||i.op=="move")&&i.result>=0&&uses[i.result]==1&&i.place>=0&&f.places[i.place].kind!="index"&&this.project.types[f.values[i.result]]=="string"){
+if((i.op=="load"||i.op=="move")&&i.result>=0&&uses[i.result]==1&&i.place>=0&&f.places[i.place].kind!="index"&&!this.looseField(f,i.place)&&this.project.types[f.values[i.result]]=="string"){
  // load s; (constantes/cargas de otros lugares); binary +; store s  =>  s.append(x)
  let q:number=_cppLoop58Index+1;
  while(q<_cppLoop58Input.length&&(_cppLoop58Input[q].op=="constant"||((_cppLoop58Input[q].op=="load"||_cppLoop58Input[q].op=="move")&&_cppLoop58Input[q].place>=0&&_cppLoop58Input[q].place!=i.place&&f.places[_cppLoop58Input[q].place].kind!="index")))q=q+1;
@@ -1298,13 +1325,41 @@ ${[...locals,...values,...awaited,...initialize,"goto b0;",...blocks].join("\n")
 }`;
   }
   layoutDependency(id:number):void {
-    const s=this.shape(id);if(["ptr","constPtr","rc","constRc","weak","ref","constRef","function"].includes(s.kind))return;
+    const s=this.shape(id);if(["rc","constRc","weak"].includes(s.kind)&&this.isInterface(s.arguments[0])){this.layoutDependency(s.arguments[0]);return;}
+    if(["ptr","constPtr","rc","constRc","weak","ref","constRef","function"].includes(s.kind))return;
     if(this.record(id)||sumKinds.includes(s.kind))this.layoutEmit(id);else for(const a of s.arguments)this.layoutDependency(a);
   }
+  // Interfaz con solo campos que también guarda clases: por defecto lleva su propio registro (así la
+  // llena JSON.parse) y recorre los campos de lo que tenga. El registro va en otro struct, después:
+  // puede tener dentro un rc de la misma interfaz.
+  widenedStruct(id:number):string {
+    const s=this.shape(id);let branches:string="";
+    for(const alt of s.variants)if(alt!=id){
+      const shape=this.shape(alt);let reads:string="";
+      for(let k:number=0;k<s.fields.length;k=k+1){const at:number=arrayIndex(shape.names,s.names[k]);if(at>=0)reads=reads+"f("+quoteCpp(s.names[k])+",box.get().f"+numberToString(at)+");";}
+      branches=branches+`if constexpr(std::is_same_v<B,ets::ir::Box<${this.concreteType(alt)}>>){${reads}}else `;
+    }
+    const each:string=`std::visit([&](auto& box){using B=std::remove_cvref_t<decltype(box)>;${branches}box.get().ets_fields(f);},data);`;const name:string=this.typeName(id);
+    return `struct ${name}{${this.interfaceVariant(id)} data=ets::ir::fresh<${this.interfaceVariant(id)}>();template<class F>void ets_fields(F&& f){${each}}template<class F>void ets_fields(F&& f)const{${each}}bool operator==(const ${name}&)const=default;};`;
+  }
+  ownStruct(id:number):string {
+    const s=this.shape(id);let fields:string="";let visits:string="";
+    for(const f of s.fields)this.layoutDependency(f);
+    for(let k:number=0;k<s.fields.length;k=k+1){fields=fields+`ets::ir::Field<${this.cppTypeId(s.fields[k])}> f${k};`;visits=visits+"f("+quoteCpp(s.names[k])+",f"+numberToString(k)+");";}
+    return `struct ${this.typeName(id)}_Own{${fields}template<class F>void ets_fields(F&& f){${visits}}template<class F>void ets_fields(F&& f)const{${visits}}bool operator==(const ${this.typeName(id)}_Own&)const=default;};`;
+  }
+  // En layoutIds, -(id+2) es el registro propio de la interfaz id.
+  layoutName(entry:number):string { return entry<-1?this.typeName(-entry-2)+"_Own":this.typeName(entry); }
+  // Un registro recién hecho de la interfaz, como interfaz.
+  wrapOwn(id:number,value:string):string { return `${this.typeName(id)}{${this.interfaceVariant(id)}{std::in_place_index<${arrayIndex(this.shape(id).variants,id)}>,${value}}}`; }
   layoutEmit(id:number):void {
     if(this.layoutDone.includes(id))return;
     if(this.layoutActive.includes(id))this.fail("Ciclo de layout por valor en tipos IR");
     this.layoutActive.push(id);const s=this.shape(id);const headerMark:number=this.headers.log.length;
+    if(this.widened(id)){
+      this.layoutOutput.push(this.widenedStruct(id));const seenHeaders:string[]=this.headers.log.slice(headerMark,this.headers.log.length);this.layoutIds.push(id);this.layoutHeaders.push(seenHeaders);this.layoutActive.pop();this.layoutDone.push(id);
+      const own:string=this.ownStruct(id);const ownHeaders:string[]=this.headers.log.slice(headerMark,this.headers.log.length);this.layoutOutput.push(own);this.layoutIds.push(-id-2);this.layoutHeaders.push(ownHeaders);return;
+    }
     if(this.isInterface(id)){const text=`struct ${this.typeName(id)}{${this.interfaceVariant(id)} data;bool operator==(const ${this.typeName(id)}&)const=default;};`;this.layoutOutput.push(text);}
     else if(this.record(id)){for(const f of s.fields)this.layoutDependency(f);
 let _cppLoop36Result:string[]=[];
@@ -1334,7 +1389,7 @@ const text=`struct ${this.typeName(id)}{std::variant<${_cppLoop65Result.join(","
     for(let id:number=0;id<this.project.typeDefinitions.length;id=id+1)if(this.record(id)||sumKinds.includes(this.shape(id).kind))this.layoutEmit(id);
     // Con guarda: la misma definición puede llegar por program.hpp y por la
     // cabecera de una librería (los nombres son estables, la guarda también).
-    let guarded:string[]=[];for(let k:number=0;k<this.layoutOutput.length;k=k+1)guarded.push(typeGuard(this.typeName(this.layoutIds[k]),this.layoutOutput[k]));
+    let guarded:string[]=[];for(let k:number=0;k<this.layoutOutput.length;k=k+1)guarded.push(typeGuard(this.layoutName(this.layoutIds[k]),this.layoutOutput[k]));
     return guarded.join("\n");
   }
   dispatch(receiver:number,concrete:number,name:string,signature:number):IrDispatch {
@@ -1783,14 +1838,14 @@ if((i.op!="load"&&i.op!="move")||i.result!=b.value||i.result<0||i.result>=f.valu
     let externs:string[]=[];for(const g of globalsUsed)externs.push(`extern ${this.threadLocal()}ets::ir::Slot<${this.cppTypeId(this.project.globals[g].typeId)}> ${this.globalName(g)};`);
     for(let k:number=mark;k<this.headers.log.length;k=k+1)if(!used.includes(this.headers.log[k]))used.push(this.headers.log[k]);
     let typeNames:string[]=[];let typeTexts:string[]=[];
-    for(let k:number=0;k<this.layoutIds.length;k=k+1)if(seen.has(this.layoutIds[k])){for(const h of this.layoutHeaders[k])if(!used.includes(h))used.push(h);typeNames.push(this.typeName(this.layoutIds[k]));typeTexts.push(this.layoutOutput[k]);}
+    for(let k:number=0;k<this.layoutIds.length;k=k+1)if(seen.has(this.layoutIds[k]<-1?-this.layoutIds[k]-2:this.layoutIds[k])){for(const h of this.layoutHeaders[k])if(!used.includes(h))used.push(h);typeNames.push(this.layoutName(this.layoutIds[k]));typeTexts.push(this.layoutOutput[k]);}
     let types:string[]=[];for(const k of canonicalTypeOrder(typeNames,typeTexts))types.push(typeGuard(typeNames[k],typeTexts[k]));
     for(const a of this.project.annotations)if(["include","cpp_include"].includes(a.name)&&inLibrary(a.source.file,libraryRoot)&&a.arguments.length==1&&!used.includes(a.arguments[0]))used.push(a.arguments[0]);
     let includes:string[]=["#include \"runtime/ets_runtime.hpp\"","#include \"runtime/ets_ir.hpp\""];let rest:string[]=[];
     for(const h of used)if(h!="runtime/ets_runtime.hpp"&&h!="runtime/ets_ir.hpp"&&!rest.includes(h))rest.push(h);rest.sort();
     for(const h of rest)includes.push(`#include ${quoteCpp(h)}`);
     let forward:string[]=[];let printerDecls:string[]=[];let printerDefs:string[]=[];
-    for(let k:number=0;k<this.project.typeDefinitions.length;k=k+1)if(seen.has(k)&&(this.record(k)||sumKinds.includes(this.shape(k).kind)))forward.push(`struct ${this.typeName(k)};`);
+    for(let k:number=0;k<this.project.typeDefinitions.length;k=k+1)if(seen.has(k)&&(this.record(k)||sumKinds.includes(this.shape(k).kind))){forward.push(`struct ${this.typeName(k)};`);if(this.widened(k))forward.push(`struct ${this.typeName(k)}_Own;`);}
     for(let k:number=0;k<printable.length;k=k+1)if(seen.has(printable[k])){printerDecls.push(printerPrototypes[k]);printerDefs.push(printers[k]);}
     // Orden canónico (#377): la cabecera de una librería no debe depender del
     // orden global de tipos y funciones del programa que la importa, para que
@@ -1884,7 +1939,7 @@ let _cppLoop18Result:string[]=[];
 const _cppLoop18Input:rc<IrType>[]=this.project.typeDefinitions;
 for(let k:number=0;k<_cppLoop18Input.length;k=k+1){
 const s:rc<IrType>=_cppLoop18Input[k];
-{const _cppLoop18Part:string[]=this.record(k)||sumKinds.includes(s.kind)?[`struct ${this.typeName(k)};`]:[];for(const _cppLoop18Item of _cppLoop18Part)_cppLoop18Result.push(_cppLoop18Item);continue;}
+{const _cppLoop18Part:string[]=this.record(k)||sumKinds.includes(s.kind)?[`struct ${this.typeName(k)};${this.widened(k)?`struct ${this.typeName(k)}_Own;`:""}`]:[];for(const _cppLoop18Item of _cppLoop18Part)_cppLoop18Result.push(_cppLoop18Item);continue;}
 }
 const forwards=_cppLoop18Result;
     
