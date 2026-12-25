@@ -65,6 +65,7 @@ export class IrCppGenerator {
   rangeLoops:RangeLoop[];rangeSafe:number[];rangeKinds:RangeTypes;rangeFast:number;rangeTypes:boolean;
   // Excepciones (#533): si el programa lanza o captura, el tipo de lo que lanza y los bloques que se emiten de una función con try.
   throws:boolean;errorType:number;reachedBlocks:boolean[];
+  loose:number[]=[];
   inlined:string[];
   // Variable a la que va a parar otra que solo hace de puente (planBridges); -1 si es ella misma.
   bridges:number[];crossed:number[];
@@ -358,7 +359,8 @@ let _cppLoop10Result:string[]=[];
 const _cppLoop10Input:string[]=b.names;
 for(let k:number=0;k<_cppLoop10Input.length;k=k+1){
 const name:string=_cppLoop10Input[k];
-const at=arrayIndex(a.names,name);if(at<0)this.fail(`Campo ausente en conversión: ${name}`);_cppLoop10Result.push(`out.f${k}.set(${this.convert(`${this.field("input",from,at)}.${this.shape(a.fields[at]).resource?"take":"get"}()`,a.fields[at],b.fields[k])});`);continue;
+const at=arrayIndex(a.names,name);if(at<0&&this.shape(b.fields[k]).kind=="Optional"){_cppLoop10Result.push(`out.f${k}.set(${this.cppTypeId(b.fields[k])}::none());`);continue;}
+if(at<0)this.fail(`Campo ausente en conversión: ${name}`);_cppLoop10Result.push(`out.f${k}.set(${this.convert(`${this.field("input",from,at)}.${this.shape(a.fields[at]).resource?"take":"get"}()`,a.fields[at],b.fields[k])});`);continue;
 }
 let fields=_cppLoop10Result;
       return `([&](){auto input=${value};${T} out;${fields.join("")}return out;}())`;
@@ -386,6 +388,34 @@ return `([fn=${value}](${_cppLoop56Result.join(",")})mutable->${this.cppTypeId(r
     if(["array","fixedArray"].includes(a.kind)&&["array","fixedArray"].includes(b.kind))return `([&](){auto input=${value};${T} out;${b.kind=="array"?"out.reserve(input.size());":"std::size_t k=0;"}for(auto&& x:input){${b.kind=="array"?"out.push_back(":"out[k++]=("}${this.convert(this.shape(a.arguments[0]).resource?"std::move(x)":"x",a.arguments[0],b.arguments[0])});}return out;}())`;
     if(a.kind=="ref"&&b.kind=="constRef"&&a.arguments[0]==b.arguments[0])return value;
     return this.fail(`Conversión C++ no soportada: ${this.project.types[from]} → ${this.project.types[to]}`);
+  }
+  // Un campo de interfaz que alguna clase no tiene (es opcional) o guarda con otro tipo
+  // (legs: number donde la interfaz pide legs?: number). No hay un sitio común al que apuntar:
+  // se lee convirtiendo el valor de cada clase.
+  looseField(f:constRef<IrFunction>,place:number):boolean {
+    const p=f.places[place];if(p.kind!="field"||p.base<0)return false;const parent:number=f.places[p.base].typeId;if(!this.isInterface(parent))return false;const s=this.shape(parent);
+    for(const alt of s.variants){const at:number=arrayIndex(this.shape(alt).names,s.names[p.field]);if(at<0||this.shape(alt).fields[at]!=s.fields[p.field])return true;}
+    return false;
+  }
+  // Escribir en esa copia perdería el cambio sin avisar.
+  checkLooseWrites(f:constRef<IrFunction>):void {
+    this.loose=[];
+    for(const b of f.blocks)for(const i of b.instructions)if(i.place>=0&&(i.op=="store"||i.op=="dropRemaining"||((i.op=="borrow"||i.op=="address")&&this.shape(i.typeId).kind!="constRef"))){
+      let at:number=i.place;
+      while(at>=0){
+        if(this.looseField(f,at)){const s=this.shape(f.places[f.places[at].base].typeId);this.fail(`El campo '${s.names[f.places[at].field]}' solo se puede leer a través de la interfaz: alguna de las clases que la cumplen no lo tiene o lo declara con otro tipo`,i.source);}
+        at=f.places[at].kind=="field"||f.places[at].kind=="index"||f.places[at].kind=="checkedView"?f.places[at].base:-1;
+      }
+    }
+  }
+  looseRead(f:constRef<IrFunction>,place:number):string {
+    const p=f.places[place];const s=this.shape(f.places[p.base].typeId);const T:string=this.cppTypeId(s.fields[p.field]);let branches:string="";
+    for(const alt of s.variants){
+      const shape=this.shape(alt);const at:number=arrayIndex(shape.names,s.names[p.field]);
+      const value:string=at<0?`${T}::none()`:this.convert(`box.get().f${at}.get()`,shape.fields[at],s.fields[p.field]);
+      branches=branches+`if constexpr(std::is_same_v<B,ets::ir::Box<${this.cppTypeId(alt)}>>)return ${value};else `;
+    }
+    return `std::visit([&](auto& box)->${T}{using B=std::remove_cvref_t<decltype(box)>;${branches}std::abort();},(${this.place(f,p.base)}.get()).data)`;
   }
   field(base:string,typeId:number,index:number):string {
     const s=this.shape(typeId);
@@ -423,6 +453,7 @@ const branches=_cppLoop5Result.join("");
     if(p.kind=="local")return id<this.bridges.length&&this.bridges[id]>=0?this.place(f,this.bridges[id]):`p${id}`;
     if(p.kind=="capture")return `ets::ir::view(${f.captureModes[p.field]=="reference"?`*c${p.field}`:`c${p.field}`})`;
     const parent=f.places[p.base];const  raw=`${this.place(f,p.base)}.get()`;
+    if(this.looseField(f,id)){if(!this.loose.includes(id))this.loose.push(id);return `(loose${id}.set(${this.looseRead(f,id)}),ets::ir::view(loose${id}.get()))`;}
     if(p.kind=="field")return this.field(raw,parent.typeId,p.field);
     if(p.kind=="deref")return this.shape(parent.typeId).kind=="readonly"?`ets::ir::view(${raw})`:`ets::ir::view(*(${raw}))`;
     if(p.kind=="checkedView"&&this.shape(parent.typeId).kind=="Optional")return `ets::ir::view(${raw}.value())`;
@@ -525,9 +556,10 @@ return `[fn=${direct!=""?direct:this.operand(f,i,k,false)}](${_cppLoop68Result.j
       case "load": {
         const p=f.places[i.place];
         if(p.kind=="index"&&this.project.types[f.places[p.base].typeId]=="string")value=`ets::string_charAt(${this.place(f,p.base)}.get(),v${p.index}.get())`;
+        else if(this.looseField(f,i.place))value=this.looseRead(f,i.place);
         else value=`${this.place(f,i.place)}.get()`;break;
       }
-      case "move": value=`${this.place(f,i.place)}.take()`;break;
+      case "move": value=this.looseField(f,i.place)?this.looseRead(f,i.place):`${this.place(f,i.place)}.take()`;break;
       case "borrow": case "address": value=`std::addressof(${this.place(f,i.place)}.get())`;break;
       case "store": return `${this.place(f,i.place)}.set(${this.operand(f,i,0)});`;
       case "dropRemaining": return `${this.place(f,i.place)}.drop();`;
@@ -863,6 +895,7 @@ const matches=_cppLoop15Result;
   // ella (entre ambas no puede cambiar nada) y las listas de literales de
   // `[...].includes(x)`. Solo con un único uso y en el mismo bloque.
   planInlining(f:constRef<IrFunction>,uses:constRef<number[]>,blocks:constRef<number[]>,positions:constRef<number[]>):void{
+    this.checkLooseWrites(f);
     this.inlined=[];for(let value:number=0;value<f.values.length;value=value+1)this.inlined.push("");
     for(let b:number=0;b<f.blocks.length;b=b+1)for(let at:number=0;at<f.blocks[b].instructions.length;at=at+1){
       const i:rc<IrInstruction>=f.blocks[b].instructions[at];if(i.result<0||i.operands.length!=2)continue;
@@ -896,7 +929,7 @@ const matches=_cppLoop15Result;
         if(!reads||before.result<0||uses[before.result]!=1||!i.operands.includes(before.result)||before.place<0||this.inlined[before.result]!=""||(before.place<this.rangeSafe.length&&this.rangeSafe[before.place]>=0))break;
         if(!this.literalElement(before.typeId))break;
         if(f.places[before.place].kind=="index"&&this.project.types[f.places[f.places[before.place].base].typeId]=="string")break;
-        this.inlined[before.result]=this.place(f,before.place)+".get()";
+        this.inlined[before.result]=this.looseField(f,before.place)?this.looseRead(f,before.place):this.place(f,before.place)+".get()";
       }
     }
   }
@@ -1250,6 +1283,7 @@ const t:number=_cppLoop35Input[k];
 if(this.inlined[k]==""&&!forwarded[k])_cppLoop35Result.push(`ets::ir::Local<${this.cppTypeId(t)}> v${k};`);continue;
 }
 let values=_cppLoop35Result;
+    for(const place of this.loose)values.push(`ets::ir::Local<${this.cppTypeId(f.places[place].typeId)}> loose${place};`);
     if(f.tries.length>0){
       // Lo que quedó a medias en la región se suelta al llegar a su destino.
       for(let r:number=0;r<f.tries.length;r=r+1){
