@@ -63,6 +63,8 @@ export class IrCppGenerator {
   project:IrProject;
   // inlined[v]: expresión C++ que sustituye al temporal v ("" si se materializa).
   rangeLoops:RangeLoop[];rangeSafe:number[];rangeKinds:RangeTypes;rangeFast:number;rangeTypes:boolean;
+  // Excepciones (#533): si el programa lanza o captura, el tipo de lo que lanza y los bloques que se emiten de una función con try.
+  throws:boolean;errorType:number;reachedBlocks:boolean[];
   inlined:string[];
   // Variable a la que va a parar otra que solo hace de puente (planBridges); -1 si es ella misma.
   bridges:number[];crossed:number[];
@@ -75,7 +77,7 @@ export class IrCppGenerator {
   // Paso 3b: carpetas de librerías y, para separarlas, qué cabeceras usó cada
   // tipo emitido (layoutIds/layoutHeaders, paralelos a layoutOutput) y cada función.
   libraryRoots:string[];layoutIds:number[];layoutHeaders:string[][];functionHeaders:string[][];
-  constructor(project: IrProject) { this.project=project;this.headers=new HeaderSet();this.links=[];this.backends=new RuntimeBackends();this.processIo=false;this.inlined=[];this.bridges=[];this.crossed=[];this.consuming=[];this.rangeLoops=[];this.rangeSafe=[];this.rangeKinds=new RangeTypes();this.rangeFast=-1;this.rangeTypes=false;this.cppGenerators=[];this.shared=false;this.dlExports=[];this.dlNames=[];this.layoutDone=[];this.layoutActive=[];this.layoutOutput=[];this.functionNames=[];this.typeNames=[];this.globalNames=[];this.usedNames = new Map<string,number>(); this.stableIds = new Map<string,string>();this.libraryRoots=[];this.layoutIds=[];this.layoutHeaders=[];this.functionHeaders=[];this.assignNames(); }
+  constructor(project: IrProject) { this.throws=false;for(const f of project.functions){if(f.tries.length>0)this.throws=true;for(const b of f.blocks)if(b.terminator=="throw")this.throws=true;}this.errorType=-1;this.reachedBlocks=[];this.project=project;this.headers=new HeaderSet();this.links=[];this.backends=new RuntimeBackends();this.processIo=false;this.inlined=[];this.bridges=[];this.crossed=[];this.consuming=[];this.rangeLoops=[];this.rangeSafe=[];this.rangeKinds=new RangeTypes();this.rangeFast=-1;this.rangeTypes=false;this.cppGenerators=[];this.shared=false;this.dlExports=[];this.dlNames=[];this.layoutDone=[];this.layoutActive=[];this.layoutOutput=[];this.functionNames=[];this.typeNames=[];this.globalNames=[];this.usedNames = new Map<string,number>(); this.stableIds = new Map<string,string>();this.libraryRoots=[];this.layoutIds=[];this.layoutHeaders=[];this.functionHeaders=[];this.assignNames(); }
   // Los tipos del IR nombran las clases por su sid ("#123"), que cambia en
   // cuanto se añade una declaración en cualquier módulo. Para que los nombres
   // C++ (y con ellos las unidades y la caché de objetos) no cambien por un
@@ -422,7 +424,7 @@ const branches=_cppLoop5Result.join("");
     if(p.kind=="field")return this.field(raw,parent.typeId,p.field);
     if(p.kind=="deref")return this.shape(parent.typeId).kind=="readonly"?`ets::ir::view(${raw})`:`ets::ir::view(*(${raw}))`;
     if(p.kind=="checkedView"&&this.shape(parent.typeId).kind=="Optional")return `ets::ir::view(${raw}.value())`;
-    if(p.kind=="checkedView")return sumKinds.includes(this.shape(parent.typeId).kind)?`ets::ir::view(std::get<${arrayIndex(this.choices(parent.typeId),p.typeId)}>(${raw}.data))`:this.place(f,p.base);
+    if(p.kind=="checkedView")return sumKinds.includes(this.shape(parent.typeId).kind)?`ets::ir::view(std::get<${arrayIndex(this.choices(parent.typeId),p.typeId)}>(${raw}.data))`:this.isInterface(parent.typeId)?`ets::ir::view(ets::ir::concrete<${this.cppTypeId(p.typeId)}>(${raw}.data))`:this.place(f,p.base);
     if(p.kind=="index") {
       const s=this.shape(parent.typeId);
       if(["tuple","pack"].includes(s.kind))return `ets::ir::view(std::get<${this.constantIndex(f,p.index)}>(${raw}))`;
@@ -639,7 +641,7 @@ let  fields=_cppLoop30Result;
       }
       case "extractIndex": value=(["tuple","pack"].includes(this.shape(f.values[i.operands[0]]).kind)?`std::get<${this.constantIndex(f,i.operands[1])}>(${this.operand(f,i,0)})`:`ets::ir::item(${this.operand(f,i,0)},${this.operand(f,i,1)})`);break;
       case "typeTag": {const id=this.inner(i.signature);const  name=this.project.types[id];value=this.literal(this.numeric(id)?"number":["string","boolean","symbol","bigint"].includes(name)?name:name=="void"?"undefined":"object",i.typeId);break;}
-      case "typeTest": {const id=this.inner(f.values[i.operands[0]]);value=(sumKinds.includes(this.shape(id).kind)?`(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}.data.index()==${arrayIndex(this.choices(id),i.signature)})`:id==i.signature?"true":"false");break;}
+      case "typeTest": {const id=this.inner(f.values[i.operands[0]]);value=(sumKinds.includes(this.shape(id).kind)?`(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}.data.index()==${arrayIndex(this.choices(id),i.signature)})`:this.isInterface(id)&&this.shape(id).variants.includes(i.signature)?`ets::ir::holds<${this.cppTypeId(i.signature)}>(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}.data)`:id==i.signature?"true":"false");break;}
       case "closure": value=this.closureExpression(f,i);break;
       case "call": case "taskCreate": {
         const target=this.project.functions[i.callee];
@@ -729,6 +731,7 @@ value=`${i.text}(${_cppLoop31Result.join(",")})`;}}break;
       }
       case "resume": value=`await${i.continuation}.take()`;if(this.project.types[i.typeId]=="void")return "// resumed void task";break;
       case "iterator": value="std::size_t{0}";break;
+      case "caught": return `v${i.result}.set(std::move(*caught${i.text}));/*drops ${i.text}*/`;
       case "yield": return i.result>=0?`v${i.result}.set(co_yield ${this.operand(f,i,0)});`:`co_yield ${this.operand(f,i,0)};`;
       case "iterHasNext": case "iterNext": {
         const cursor=i.operands[0];const  definition=this.findDefinition(f,cursor);const place=f.places[definition.place];const  base=this.deref(`${this.place(f,definition.place)}.get()`,place.typeId);const  shape=this.shape(this.inner(place.typeId));
@@ -913,6 +916,7 @@ const matches=_cppLoop15Result;
   }
   // Salto de `from` a `to`; si `to` es el encabezado de un bucle planificado y `from` está fuera de él, calcula antes la guarda.
   rangeJump(f:constRef<IrFunction>,from:number,to:number):string{
+    if(f.blocks[to].region>=0&&f.blocks[to].region!=f.blocks[from].region&&f.tries[f.blocks[to].region].entry==to)return `goto t${f.blocks[to].region};`;
     for(let n:number=0;n<this.rangeLoops.length;n=n+1){
       const loop:RangeLoop=this.rangeLoops[n];
       if(!loop.blocks.includes(to)||!loop.blocks.includes(from)&&loop.header!=to)continue;
@@ -1023,10 +1027,54 @@ const matches=_cppLoop15Result;
     if(!last.startsWith(prefix)||!last.endsWith(");"))return "";
     return last.slice(prefix.length,last.length-2);
   }
+  // Lo que nadie captura: el mensaje a stderr y salida 1. Vale para el programa, los
+  // callbacks y las tareas sueltas, porque std::terminate recibe la excepción en curso.
+  uncaught():string{
+    if(!this.throws||this.errorType<0)return "";const names:string[]=this.shape(this.errorType).names;let shown:string="";
+    for(const name of ["name","message"]){const at:number=arrayIndex(names,name);if(at>=0)shown=shown+(shown==""?"":"+std::string(\": \")+")+`std::string(${this.field("error",this.errorType,at)}.get())`;}
+    return `\n#include <exception>\n[[noreturn]] static void ets_uncaught(){auto current=std::current_exception();if(!current)std::abort();std::cout.flush();try{std::rethrow_exception(current);}catch(const ${this.cppTypeId(this.errorType)}& error){std::cerr<<"Uncaught "<<${shown==""?"\"Error\"":shown}<<std::endl;}catch(const std::exception& error){std::cerr<<"Uncaught "<<error.what()<<std::endl;}catch(...){std::abort();}exitProcess(1);}\n`;
+  }
+  insideTry(f:constRef<IrFunction>,region:number,outer:number):boolean{let at:number=region;while(at>=0&&at!=outer)at=f.tries[at].parent;return at==outer;}
+  caughtType(f:constRef<IrFunction>,region:number):number{for(const i of f.blocks[f.tries[region].handler].instructions)if(i.op=="caught"&&i.text==numberToString(region))return i.typeId;this.fail("Región try sin su error",f.source);return -1;}
+  // Los bloques de una región, y dentro cada región hija como un try de C++. No se puede saltar
+  // al interior de un try: se entra por su etiqueta tN; salir con goto sí vale.
+  tryBlocks(f:constRef<IrFunction>,blocks:constRef<string[]>,region:number):string{
+    let parts:string[]=[];
+    for(let k:number=0;k<f.blocks.length;k=k+1)if(f.blocks[k].region==region&&this.reachedBlocks[k])parts.push(blocks[k]);
+    for(let r:number=0;r<f.tries.length;r=r+1)if(f.tries[r].parent==region&&this.reachedBlocks[f.tries[r].entry]){
+      this.errorType=this.caughtType(f,r);
+      parts.push(`t${r}:\ntry{\ngoto b${f.tries[r].entry};\n${this.tryBlocks(f,blocks,r)}\n}catch(${this.cppTypeId(this.errorType)}& error){caught${r}.emplace(std::move(error));}\ngoto b${f.tries[r].handler};`);
+    }
+    return parts.join("\n");
+  }
+  // Una función con try llega con un bloque por cada instrucción que puede lanzar. En C++ el
+  // salto al destino lo da la excepción: los trozos se vuelven a juntar, y así las
+  // optimizaciones dentro de un bloque valen igual dentro de un try.
+  joinTries(f:rc<IrFunction>):void{
+    const count:number=f.blocks.length;let sources:number[]=[];let head:number[]=[];for(let k:number=0;k<count;k=k+1){sources.push(k==0?2:0);head.push(k);}
+    for(const b of f.blocks)for(const t of b.targets)sources[t]=sources[t]+1;for(const region of f.tries){sources[region.handler]=2;sources[region.entry]=2;}
+    for(let k:number=0;k<count;k=k+1){
+      if(head[k]!=k||!(f.blocks[k].terminator=="invoke"))continue;
+      let instructions:rc<IrInstruction>[]=f.blocks[k].instructions;let last:rc<IrBlock>=f.blocks[k];let next:number=last.targets[0];
+      while((last.terminator=="invoke"||last.terminator=="jump")&&sources[next]==1&&next!=k&&head[next]==next&&f.blocks[next].region==f.blocks[k].region){
+        for(const i of f.blocks[next].instructions)instructions.push(i);head[next]=k;last=f.blocks[next];if(last.targets.length>0)next=last.targets[0];
+      }
+      let joined:rc<IrBlock>=new IrBlock(f.blocks[k].source);joined.region=f.blocks[k].region;joined.instructions=instructions;joined.terminator=last.terminator;joined.value=last.value;joined.targets=last.targets;f.blocks[k]=joined;
+    }
+    for(const b of f.blocks)for(const i of b.instructions)if(i.op=="resume"){let at:number=i.continuation;while(head[at]!=at)at=head[at];i.continuation=at;}
+    // Solo se emiten los bloques a los que se llega.
+    this.reachedBlocks=[];for(let k:number=0;k<count;k=k+1)this.reachedBlocks.push(false);let queue:number[]=[0];
+    for(let at:number=0;at<queue.length;at=at+1){
+      const k:number=queue[at];if(this.reachedBlocks[k])continue;this.reachedBlocks[k]=true;const block:rc<IrBlock>=f.blocks[k];
+      if(block.terminator=="invoke")queue.push(block.targets[0]);else if(block.terminator!="throw")for(const t of block.targets)queue.push(t);
+      if(block.region>=0)queue.push(f.tries[block.region].handler);
+    }
+  }
   dropForwarded(lines:ref<string[]>):void {
     while(lines[lines.length-1].startsWith("// end lease "))lines.pop();lines.pop();
   }
-  functionBody(f:constRef<IrFunction>,index:number):string {
+  functionBody(f:rc<IrFunction>,index:number):string {
+    if(f.tries.length>0)this.joinTries(f);
     const native=this.nativeBinding(f);
     if(native!="") {
       
@@ -1179,8 +1227,10 @@ let lines=_cppLoop58Result;const ret=f.asynchronous||f.generator?"co_return":"re
         case "suspend": {
           const result=this.shape(f.values[b.value]).arguments[0];
           lines.push(this.project.types[result]=="void"?`co_await v${b.value}.take();`:`await${k}.set(co_await v${b.value}.take());`);
-          lines.push(`goto b${b.targets[0]};`);break;
+          lines.push(this.rangeJump(f,k,b.targets[0]));break;
         }
+        case "invoke":lines.push(this.rangeJump(f,k,b.targets[0]));break;
+        case "throw":this.errorType=f.values[b.value];lines.push(`throw v${b.value}.take();`);break;
         case "cancel":lines.push(`${ret};`);if(this.project.types[f.bodyReturns]!="void")lines[lines.length-1]="std::abort();";break;
         case "trap":case "unreachable":lines.push("std::abort();");break;
         default:this.fail(`Terminador sin soporte: ${b.terminator}`,b.source);
@@ -1190,7 +1240,7 @@ ${lines.join("\n")}`);continue;
     
 }
 this.rangeFast=-1;
-const blocks=_cppLoop1Result;
+let blocks:string[]=_cppLoop1Result;
 let _cppLoop35Result:string[]=[];
 const _cppLoop35Input:number[]=f.values;
 for(let k:number=0;k<_cppLoop35Input.length;k=k+1){
@@ -1198,6 +1248,15 @@ const t:number=_cppLoop35Input[k];
 if(this.inlined[k]==""&&!forwarded[k])_cppLoop35Result.push(`ets::ir::Local<${this.cppTypeId(t)}> v${k};`);continue;
 }
 let values=_cppLoop35Result;
+    if(f.tries.length>0){
+      // Lo que quedó a medias en la región se suelta al llegar a su destino.
+      for(let r:number=0;r<f.tries.length;r=r+1){
+        let drops:string="";for(let v:number=0;v<f.values.length;v=v+1)if(this.shape(f.values[v]).resource&&this.inlined[v]==""&&!forwarded[v]&&definitionBlocks[v]>=0&&this.insideTry(f,f.blocks[definitionBlocks[v]].region,r))drops=drops+`v${v}.drop();`;
+        const handler:number=f.tries[r].handler;blocks[handler]=blocks[handler].replace(`/*drops ${r}*/`,drops);
+        values.push(`std::optional<${this.cppTypeId(this.caughtType(f,r))}> caught${r};`);
+      }
+      blocks=[this.tryBlocks(f,blocks,-1)];
+    }
     return `${this.rangeLoops.length>0?"ETS_VECTORIZE ":""}${this.signature(f,index)} {
 ${[...locals,...values,...awaited,...initialize,"goto b0;",...blocks].join("\n")}
 }`;
@@ -1431,6 +1490,8 @@ return `(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}).${met
     this.headers.add("runtime/ets_async.hpp");this.backends.libuv=true;
     if(method=="resolve")return `ets::task_resolve(${this.operand(f,i,0)})`;
     if(method=="allSettled")return `ets::task_all_settled<${this.cppTypeId(this.shape(this.shape(i.typeId).arguments[0]).arguments[0])}>(${this.operand(f,i,0)})`;
+    if(method=="settle")return `ets::task_settle<${this.cppTypeId(this.shape(i.typeId).arguments[0])}>(${this.operand(f,i,0)})`;
+    if(method=="any"&&this.throws)return `ets::task_any(${this.operand(f,i,0)})`;
     return `ets::${method=="all"?"task_all":"task_race"}(${this.operand(f,i,0)})`;
   }
   if(base=="!Object"){
@@ -1780,7 +1841,7 @@ if(this.shared&&this.dlExports.length==0)this.fail("--shared necesita al menos u
 if(this.shared&&this.project.workers.length>0)this.fail("--shared no admite new Worker");
 if(this.project.workers.length>0)this.backends.libuv=true;
 const workers:boolean=this.project.workers.length>0;
-const main=this.shared?`__attribute__((constructor)) static void ets_dl_load(){${_cppLoop71Result.join("")}}\n__attribute__((destructor)) static void ets_dl_unload(){${_cppLoop72Result.join("")}}\n${this.dlWrappers()}`:`${workers?this.workerProgram():""}static int ets_program(){${workers?"ets_worker_lib::program=&ets_worker_program;ets_worker_lib::finalize=&ets_worker_finish;":""}${_cppLoop71Result.join("")}${workers?"ets::workers::runUntilIdle();":`${this.backends.libuv?"ets::defaultEventLoop.drainDetached();":""}${_cppLoop20Result?"ets::defaultEventLoop.runTimers();":""}`}${_cppLoop72Result.join("")}${this.processIo?"ets::runProcessIo();":""}${workers?"ets_worker_lib::finish();":""}return 0;}\nint main(int argc,char** argv){ets_argc=argc;ets_argv=argv;return ets_run_main(ets_program);}`;
+const main=this.shared?`__attribute__((constructor)) static void ets_dl_load(){${_cppLoop71Result.join("")}}\n__attribute__((destructor)) static void ets_dl_unload(){${_cppLoop72Result.join("")}}\n${this.dlWrappers()}`:`${workers?this.workerProgram():""}static int ets_program(){${workers?"ets_worker_lib::program=&ets_worker_program;ets_worker_lib::finalize=&ets_worker_finish;":""}${_cppLoop71Result.join("")}${workers?"ets::workers::runUntilIdle();":`${this.backends.libuv?"ets::defaultEventLoop.drainDetached();":""}${_cppLoop20Result?"ets::defaultEventLoop.runTimers();":""}`}${_cppLoop72Result.join("")}${this.processIo?"ets::runProcessIo();":""}${workers?"ets_worker_lib::finish();":""}return 0;}\n${this.uncaught()}int main(int argc,char** argv){ets_argc=argc;ets_argv=argv;${this.throws?"std::set_terminate(ets_uncaught);":""}return ets_run_main(ets_program);}`;
     
 let _cppLoop18Result:string[]=[];
 const _cppLoop18Input:rc<IrType>[]=this.project.typeDefinitions;
@@ -1835,7 +1896,7 @@ for(let _cppLoop50Index:number=0;_cppLoop50Index<_cppLoop50Input.length;_cppLoop
 const c:IrRuntimeContract=_cppLoop50Input[_cppLoop50Index];
 _cppLoop50Result.push(c.capability);continue;
 }
-let capabilities:string[]=uniqueStrings(_cppLoop50Result);capabilities.sort();
+let capabilities:string[]=uniqueStrings(_cppLoop50Result);if(this.throws)capabilities.push("exceptions");capabilities.sort();
     const lead:string[]=["// Generated from verified ets-ir-2. No source AST is used.","#include <array>\n#include <tuple>\n#include <functional>\n#include <iterator>\n#include <variant>"];
     const translationUnit:string[]=[...lead,...includes,...forwards,...printerPrototypes,declarations,...printers,...globals,...prototypes,...bodies,main,""];
     let result=new IrCppResult(translationUnit.join("\n"),this.headers.values.sort(),this.backends,capabilities);result.links=this.links;
