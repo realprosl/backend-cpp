@@ -1,4 +1,4 @@
-import {IrSource,IrPlace,IrInstruction,IrBlock,IrFunction,IrModule,IrWorker,IrIssue,IrProject,IrDispatch,IrType,IrRuntimeContract,IrLease,IrEffectBorrow,IrEffectContract,IrAnnotation} from "../../ir/model";
+import {IrSource,IrPlace,IrInstruction,IrBlock,IrTry,IrFunction,IrModule,IrWorker,IrIssue,IrProject,IrDispatch,IrType,IrRuntimeContract,IrLease,IrEffectBorrow,IrEffectContract,IrAnnotation} from "../../ir/model";
 import { jsonObjectGet, jsonArrayGet, jsonArrayLength, jsonAsString, jsonAsNumber, jsonAsBool } from "estatic:json";
 import { exitProcess } from "estatic:process/args";
 function decodestringArray(value:constRef<JsonValue>):string[]{let decoded:string[]=[];const count:number=jsonArrayLength(value);for(let k:number=0;k<count;k=k+1){const item:JsonValue=jsonArrayGet(value,k);decoded.push(jsonAsString(item));}return decoded;}
@@ -238,6 +238,7 @@ function wireBlock(cursor:ref<WireCursor>,text:constRef<string>,unknown:rc<IrSou
  while(true){
   const key:string=wireText(cursor,text);cursor.expect(text,":");
   if(key=="terminator")decoded.terminator=wireText(cursor,text);
+  else if(key=="region")decoded.region=wireNumber(cursor,text);
   else if(key=="value")decoded.value=wireNumber(cursor,text);
   else if(key=="targets")decoded.targets=wireNumbers(cursor,text);
   else if(key=="source")decoded.source=wireSource(cursor,text);
@@ -261,6 +262,7 @@ function wireFunction(cursor:ref<WireCursor>,text:constRef<string>,unknown:rc<Ir
  while(true){
   const key:string=wireText(cursor,text);cursor.expect(text,":");
   if(key=="name")decoded.name=wireText(cursor,text);
+  else if(key=="tries"){const wire:number[]=wireNumbers(cursor,text);for(let at:number=0;at+2<wire.length;at=at+3)decoded.tries.push(new IrTry(wire[at],wire[at+1],wire[at+2]));}
   else if(key=="effectContracts")decoded.effectContracts=wireNumbers(cursor,text);
   else if(key=="signature")decoded.signature=wireText(cursor,text);
   else if(key=="leases"){cursor.expect(text,"[");if(!cursor.take(text,"]"))while(true){decoded.leases.push(wireLease(cursor,text));if(cursor.take(text,"]"))break;cursor.expect(text,",");}}
