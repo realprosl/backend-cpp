@@ -77,7 +77,9 @@ export class IrCppGenerator {
   // Paso 3b: carpetas de librerías y, para separarlas, qué cabeceras usó cada
   // tipo emitido (layoutIds/layoutHeaders, paralelos a layoutOutput) y cada función.
   libraryRoots:string[];layoutIds:number[];layoutHeaders:string[][];functionHeaders:string[][];
-  constructor(project: IrProject) { this.throws=false;for(const f of project.functions){if(f.tries.length>0)this.throws=true;for(const b of f.blocks)if(b.terminator=="throw")this.throws=true;}this.errorType=-1;this.reachedBlocks=[];this.project=project;this.headers=new HeaderSet();this.links=[];this.backends=new RuntimeBackends();this.processIo=false;this.inlined=[];this.bridges=[];this.crossed=[];this.consuming=[];this.rangeLoops=[];this.rangeSafe=[];this.rangeKinds=new RangeTypes();this.rangeFast=-1;this.rangeTypes=false;this.cppGenerators=[];this.shared=false;this.dlExports=[];this.dlNames=[];this.layoutDone=[];this.layoutActive=[];this.layoutOutput=[];this.functionNames=[];this.typeNames=[];this.globalNames=[];this.usedNames = new Map<string,number>(); this.stableIds = new Map<string,string>();this.libraryRoots=[];this.layoutIds=[];this.layoutHeaders=[];this.functionHeaders=[];this.assignNames(); }
+  constructor(project: IrProject) { this.throws=false;this.errorType=-1;for(const f of project.functions){if(f.tries.length>0)this.throws=true;for(const b of f.blocks)if(b.terminator=="throw")this.throws=true;}
+    // reject(error) también lanza, en quien espera la promesa.
+    for(const contract of project.runtimeContracts)if(contract.name=="!Promise.new"){const inputs:number[]=project.typeDefinitions[contract.parameters[0]].arguments;if(inputs.length==3){this.throws=true;this.errorType=project.typeDefinitions[inputs[1]].arguments[0];}}this.reachedBlocks=[];this.project=project;this.headers=new HeaderSet();this.links=[];this.backends=new RuntimeBackends();this.processIo=false;this.inlined=[];this.bridges=[];this.crossed=[];this.consuming=[];this.rangeLoops=[];this.rangeSafe=[];this.rangeKinds=new RangeTypes();this.rangeFast=-1;this.rangeTypes=false;this.cppGenerators=[];this.shared=false;this.dlExports=[];this.dlNames=[];this.layoutDone=[];this.layoutActive=[];this.layoutOutput=[];this.functionNames=[];this.typeNames=[];this.globalNames=[];this.usedNames = new Map<string,number>(); this.stableIds = new Map<string,string>();this.libraryRoots=[];this.layoutIds=[];this.layoutHeaders=[];this.functionHeaders=[];this.assignNames(); }
   // Los tipos del IR nombran las clases por su sid ("#123"), que cambia en
   // cuanto se añade una declaración en cualquier módulo. Para que los nombres
   // C++ (y con ellos las unidades y la caché de objetos) no cambien por un
@@ -1488,6 +1490,7 @@ return `(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}).${met
   if(base=="!Promise"){
     // Promise.all/race/any/allSettled/resolve sobre las Task del runtime.
     this.headers.add("runtime/ets_async.hpp");this.backends.libuv=true;
+    if(method=="new")return `ets::new_promise<${this.cppTypeId(this.shape(i.typeId).arguments[0])}>(${this.operand(f,i,0)})`;
     if(method=="resolve")return `ets::task_resolve(${this.operand(f,i,0)})`;
     if(method=="allSettled")return `ets::task_all_settled<${this.cppTypeId(this.shape(this.shape(i.typeId).arguments[0]).arguments[0])}>(${this.operand(f,i,0)})`;
     if(method=="settle")return `ets::task_settle<${this.cppTypeId(this.shape(i.typeId).arguments[0])}>(${this.operand(f,i,0)})`;
