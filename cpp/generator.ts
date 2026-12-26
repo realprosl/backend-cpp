@@ -301,7 +301,7 @@ const a:IrAnnotation=_cppLoop51Input[_cppLoop51Index];
 if(a.name=="cpp_drogon"||(a.name=="include"&&a.arguments.length==1&&a.arguments[0]=="runtime/lib/http/drogon.hpp")){_cppLoop51Result=true;break;}continue;
 }
 this.headers.add(_cppLoop51Result?"runtime/ets_http_drogon.hpp":"runtime/ets_http_httplib.hpp");}}
-  elementType(id:number):string {return this.project.types[id]=="boolean"?"ets::ir::Boolean":this.cppTypeId(id);}
+  elementType(id:number):string {return this.project.types[id]=="boolean"?"ets::ir::Boolean":this.project.types[id]=="void"?"std::monostate":this.cppTypeId(id);}
   // Canonical names are only diagnostics. C++ identifiers come exclusively from IDs.
   record(id:number): boolean { return recordKinds.includes(this.shape(id).kind); }
   choices(id:number): number[] { const s=this.shape(id);return s.kind=="union"?s.variants:s.arguments; }
@@ -341,6 +341,7 @@ this.headers.add(_cppLoop51Result?"runtime/ets_http_drogon.hpp":"runtime/ets_htt
       for(const c of classes)bodies.push(this.isInterface(to)&&this.refClass(c)?`return ${T}{${this.interfaceVariant(to)}{std::in_place_type<${this.boxOf(c)}>,self}};`:`return ${this.convert("object",c,to)};`);
       return this.perClass(value,classes,T,bodies);
     }
+    if(this.isShared(from)&&!["sum","union","Optional"].includes(b.kind)&&this.shape(a.arguments[0]).kind=="array"&&this.shape(a.arguments[0]).resource)return `ets::ir::taken(*(${value}))`;
     if(this.isShared(from)&&!["sum","union","Optional"].includes(b.kind))return this.convert(`(*(${value}))`,a.arguments[0],to);
     // A una unión con algo más que objetos: la alternativa de su clase.
     if(this.isRef(from)&&b.kind=="sum"&&!this.choices(to).includes(from)){for(const part of b.arguments)if(this.isRef(part)){let fits:boolean=true;const wide:number[]=this.classesOf(part);for(const c of this.classesOf(from))if(!wide.includes(c))fits=false;if(fits)return this.convert(value,part,to);}}
@@ -1785,6 +1786,7 @@ return `(${receiver}).${method=="delete"?"removeKey":method}(${_cppLoop49Result.
     if(method=="flat"){
       // Un ets_flat_vec por cada nivel que quita el tipo del resultado.
       let text:string=receiver;let from:number=this.inner(f.values[i.operands[0]]);
+      if(this.refs)while(this.shape(from).kind=="array"&&this.isShared(this.shape(from).arguments[0])&&this.shape(this.inner(this.shape(from).arguments[0])).kind=="array"&&from!=i.typeId){text=`ets::ir::flat_shared(${text})`;from=this.inner(this.shape(from).arguments[0]);}
       while(this.shape(from).kind=="array"&&this.shape(this.shape(from).arguments[0]).kind=="array"&&from!=i.typeId){text=`ets_flat_vec(${text})`;from=this.shape(from).arguments[0];}
       return text;
     }
@@ -1800,6 +1802,7 @@ return `(${receiver}).${method=="delete"?"removeKey":method}(${_cppLoop49Result.
     }
     if(method=="delete")return `(${receiver}).erase((${receiver}).begin()+static_cast<std::ptrdiff_t>(${this.operand(f,i,1)}))`;
     if(method=="map")return `ets_map_vec<${E},${this.elementType(this.shape(i.typeId).arguments[0])}>(${receiver},${this.callback(f,i,i.operands.length-1)})`;
+    if(method=="flatMap"&&this.refs)return `ets_flat_map_vec<${E},${this.elementType(this.shape(i.typeId).arguments[0])}>(${receiver},ets::ir::Unshared{${this.callback(f,i,i.operands.length-1)}})`;
     if(method=="flatMap")return `ets_flat_map_vec<${E},${this.elementType(this.shape(i.typeId).arguments[0])}>(${receiver},${this.callback(f,i,i.operands.length-1)})`;
     if(method=="filter")return `ets_filter_vec<${E}>(${receiver},${this.callback(f,i,i.operands.length-1)})`;
     if(method=="forEach")return `ets_for_each_vec(${receiver},${this.callback(f,i,i.operands.length-1)})`;
