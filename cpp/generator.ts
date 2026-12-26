@@ -347,6 +347,7 @@ this.headers.add(_cppLoop51Result?"runtime/ets_http_drogon.hpp":"runtime/ets_htt
     // De una unión mixta a un objeto.
     if(a.kind=="sum"&&this.isRef(to)&&!this.choices(from).includes(to))return `std::visit([](const auto& x)->ets::ir::Ref{if constexpr(std::is_same_v<std::remove_cvref_t<decltype(x)>,ets::ir::Ref>)return x;else ets::ir::wrong_class();},(${value}).data)`;
     if(a.kind==b.kind&&["Map","Set"].includes(a.kind))return this.cppTypeId(from)==T?value:`([&](){auto input=${value};${T} out;for(const auto& e:input.data())${a.kind=="Map"?`out.set(${this.convert("e.first",a.arguments[0],b.arguments[0])},${this.convert("e.second",a.arguments[1],b.arguments[1])})`:`out.add(${this.convert("e",a.arguments[0],b.arguments[0])})`};return out;}())`;
+    if(a.kind=="Result"&&b.kind=="Result"&&this.cppTypeId(from)!=T)return `([&](){auto input=${value};if(input.isOk())return ${T}::success(${this.convert("input.value()",a.arguments[0],b.arguments[0])});return ${T}::failure(${this.convert("input.error()",a.arguments[1],b.arguments[1])});}())`;
     if(a.kind=="Promise"&&b.kind=="Promise")return this.cppTypeId(from)==T?value:`ets::ir::convert_task<${T}>(${value},[](auto x){return ${this.convert("x",a.arguments[0],b.arguments[0])};})`;
     if(a.kind==b.kind&&["array","fixedArray","tuple","Optional","Result","function"].includes(a.kind)&&this.cppTypeId(from)==T)return value;
     return "";
@@ -511,7 +512,7 @@ let fields=_cppLoop10Result;
   looseRead(f:constRef<IrFunction>,place:number):string {
     const p=f.places[place];const s=this.shape(f.places[p.base].typeId);const T:string=this.cppTypeId(s.fields[p.field]);let branches:string="";
     const shared:number=this.refBase(f,p.base);
-    if(shared>=0){const classes:number[]=this.classesOf(f.places[p.base].typeId);let bodies:string[]=[];for(const c of classes){const at:number=arrayIndex(this.shape(c).names,s.names[p.field]);bodies.push(`return ${at<0?`${T}::none()`:this.convert(`object.f${at}.get()`,this.shape(c).fields[at],s.fields[p.field])};`);}return this.perClass(this.place(f,shared)+".get()",classes,T,bodies);}
+    if(shared>=0){const classes:number[]=this.classesOf(f.places[p.base].typeId);let bodies:string[]=[];for(const c of classes){const at:number=arrayIndex(this.shape(c).names,s.names[p.field]);bodies.push(at<0?(this.shape(s.fields[p.field]).kind=="Optional"?`return ${T}::none();`:"ets::ir::wrong_class();"):`return ${this.convert(`object.f${at}.get()`,this.shape(c).fields[at],s.fields[p.field])};`);}return this.perClass(this.place(f,shared)+".get()",classes,T,bodies);}
     for(const alt of s.variants){
       const shape=this.shape(alt);const at:number=arrayIndex(shape.names,s.names[p.field]);
       const value:string=at<0?`${T}::none()`:this.convert(`box.get().f${at}.get()`,shape.fields[at],s.fields[p.field]);
@@ -564,6 +565,7 @@ const branches=_cppLoop5Result.join("");
     if(p.kind=="deref")return this.shape(parent.typeId).kind=="readonly"?`ets::ir::view(${raw})`:`ets::ir::view(*(${raw}))`;
     if(p.kind=="checkedView"&&this.isRef(parent.typeId)&&this.isRef(p.typeId))return this.place(f,p.base);
     if(p.kind=="checkedView"&&this.isShared(parent.typeId)&&this.isShared(p.typeId))return this.place(f,p.base);
+    if(this.refs&&p.kind=="checkedView"&&this.shape(parent.typeId).kind=="Optional")return `ets::ir::view(ets::ir::present(${raw}))`;
     if(p.kind=="checkedView"&&this.shape(parent.typeId).kind=="Optional")return `ets::ir::view(${raw}.value())`;
     if(p.kind=="checkedView")return sumKinds.includes(this.shape(parent.typeId).kind)?`ets::ir::view(std::get<${arrayIndex(this.choices(parent.typeId),p.typeId)}>(${raw}.data))`:this.isInterface(parent.typeId)&&this.refClass(p.typeId)?`ets::ir::view(std::get<${this.boxOf(p.typeId)}>(${raw}.data).get())`:this.isInterface(parent.typeId)?`ets::ir::view(ets::ir::concrete<${this.cppTypeId(p.typeId)}>(${raw}.data))`:this.place(f,p.base);
     if(p.kind=="index") {
