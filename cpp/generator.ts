@@ -581,6 +581,8 @@ const branches=_cppLoop5Result.join("");
     if(p.kind=="checkedView")return sumKinds.includes(this.shape(parent.typeId).kind)?`ets::ir::view(std::get<${arrayIndex(this.choices(parent.typeId),p.typeId)}>(${raw}.data))`:this.isInterface(parent.typeId)&&this.refClass(p.typeId)?`ets::ir::view(std::get<${this.boxOf(p.typeId)}>(${raw}.data).get())`:this.isInterface(parent.typeId)?`ets::ir::view(ets::ir::concrete<${this.cppTypeId(p.typeId)}>(${raw}.data))`:this.place(f,p.base);
     if(p.kind=="index") {
       const s=this.shape(parent.typeId);
+      // o[clave] con la clave de un conjunto cerrado: el campo con ese nombre.
+      if(["interface","record"].includes(s.kind)){let text:string=`const auto& k=v${p.index}.get();`;for(let at:number=0;at<s.names.length;at=at+1)if(s.fields[at]==p.typeId)text=text+`if(k==${quoteCpp(s.names[at])}){return (${this.refBase(f,p.base)>=0?`${this.accessor(parent.typeId,at)}(${this.place(f,this.refBase(f,p.base))}.get())`:this.field(raw,parent.typeId,at)});}`;return `([&]()->decltype(auto){${text}ets::ir::missing_field();}())`;}
       if(["tuple","pack"].includes(s.kind))return `ets::ir::view(std::get<${this.constantIndex(f,p.index)}>(${raw}))`;
       if(this.project.types[parent.typeId]=="string")return this.fail("Los índices de string requieren una lectura, no un place escribible",p.source);
       if(this.rangeFast>=0&&id<this.rangeSafe.length&&this.rangeSafe[id]==this.rangeFast)return `ets::ir::view(ets::ir::raw_item(${raw},v${p.index}.get()))`;
@@ -1473,7 +1475,7 @@ ${[...locals,...values,...awaited,...initialize,this.neverSuspends(f)?"if(false)
   ownStruct(id:number):string {
     const s=this.shape(id);let fields:string="";let visits:string="";
     for(const f of s.fields)this.layoutDependency(f);
-    for(let k:number=0;k<s.fields.length;k=k+1){fields=fields+`ets::ir::Field<${this.cppTypeId(s.fields[k])}> f${k};`;visits=visits+"f("+quoteCpp(s.names[k])+",f"+numberToString(k)+");";}
+    for(let k:number=0;k<s.fields.length;k=k+1){fields=fields+`ets::ir::Field<${this.cppTypeId(s.fields[k])}> f${k};`;if(!s.names[k].startsWith("__priv_"))visits=visits+"f("+quoteCpp(s.names[k])+",f"+numberToString(k)+");";}
     return `struct ${this.typeName(id)}_Own{${fields}template<class F>void ets_fields(F&& f){${visits}}template<class F>void ets_fields(F&& f)const{${visits}}${this.typedFields(id)}${this.inspectedMembers(id)}bool operator==(const ${this.typeName(id)}_Own&)const=default;};`;
   }
   // En layoutIds, -(id+2) es el registro propio de la interfaz id.
@@ -1502,7 +1504,7 @@ _cppLoop36Result.push(`ets::ir::Field<${this.cppTypeId(t)}> f${k};`);continue;
 }
 // Recorrido de campos por nombre (estatic:json): f("nombre", campo).
 let visits:string[]=[];
-for(let k:number=0;k<s.fields.length;k=k+1)visits.push("f("+quoteCpp(k<s.names.length?s.names[k]:"f"+k)+",f"+k+");");
+for(let k:number=0;k<s.fields.length;k=k+1)if(k>=s.names.length||!s.names[k].startsWith("__priv_"))visits.push("f("+quoteCpp(k<s.names.length?s.names[k]:"f"+k)+",f"+k+");");
 const fieldsVisitor="template<class F>void ets_fields(F&& f){"+visits.join("")+"}template<class F>void ets_fields(F&& f)const{"+visits.join("")+"}";
 const text=`struct ${this.typeName(id)}${base>=0?`:${this.typeName(base)}`:""}{${_cppLoop36Result.join("")}${fieldsVisitor}${this.typedFields(id)}${this.inspectedMembers(id)}bool operator==(const ${this.typeName(id)}&)const=default;};`;this.layoutOutput.push(text);}
     else{for(const a of this.choices(id))this.layoutDependency(a);
@@ -1778,6 +1780,7 @@ return `${object}.${method.startsWith("stringify")?"stringify":method}(${base=="
     // split están en runtime/lib/regexp.hpp: se registra para la cabecera de
     // esta función (#377; antes llegaba porque todo incluía program.hpp).
     if(["match","matchAll","search","replace","replaceAll","split"].includes(method)&&this.usesRegexpLibrary())this.headers.add("runtime/lib/regexp.hpp");
+    if(method=="normalize")this.headers.add("runtime/ets_normalize.hpp");
     return `ets::string_${method}(${this.runtimeArguments(f,i)})`;
   }
   if(i.operands.length==0)this.fail(`Capacidad runtime no implementada: ${c.capability}`,i.source);
