@@ -181,12 +181,12 @@ export class IrCppGenerator {
     if(name=="get")return `([](const ets::ir::Any& object){static ets::ir::AnySite site{${text}};return ${A}get(site,object);}(${all}))`;
     if(name=="method"||name=="methodAll"){const split:number=i.text.indexOf(" ",0);return `([&]{static ets::ir::AnySite site{${quoteCpp(i.text.slice(0,split))},${quoteCpp(i.text.slice(split+1,i.text.length))}};return ${A}${name=="method"?"send":"send_all"}(site,${all});}())`;}
     if(name=="destructure"){const split:number=i.text.indexOf(" ",0);return `${A}destructure(${all},${quoteCpp(i.text.slice(0,split))},${quoteCpp(i.text.slice(split+1,i.text.length))})`;}
-    if(name=="set")return `${A}set(${args[0]},${text},${args[1]})`;
+    if(name=="set")return `([](const ets::ir::Any& object,const ets::ir::Any& value){static ets::ir::AnySite site{${text}};${A}set(site,object,value);}(${args[0]},${args[1]}))`;
     if(name=="call"||name=="callAll")return `${A}${name=="call"?"call":"apply"}(${text},${all})`;
     if(name=="is")return `${A}is(${args[0]},${text})`;if(name=="instance")return `${A}instance<${this.typedType(i.signature)}>(${all})`;
     if(name=="array")return `${A}array(${[text,...args].join(",")})`;
     if(name=="object"){let names:string[]=[];for(const one of i.names)names.push(quoteCpp(one));return `${A}object(${[`{${names.join(",")}}`,...args].join(",")})`;}
-    if(name=="iterate")return `${A}iter(${all},${i.text=="in"?"true":"false"})`;if(name=="typeof")return `std::string(${A}typeof(${all}))`;
+    if(name=="iterate")return i.text=="in"?`${A}iter(${all},true)`:`${A}iter(${all},false,${quoteCpp(i.text.slice(3,i.text.length))})`;if(name=="typeof")return `std::string(${A}typeof(${all}))`;
     if(name=="unary")return `${A}${i.text=="-"?"negate":i.text=="~"?"invert":i.text=="n"?"numeric":i.text=="+"?"plus":i.text=="++"?"increment":"decrement"}(${all})`;
     if(name=="binary"||name=="test"){const known:string[]=["+","-","*","/","%","**","&","|","^","<<",">>",">>>","<",">","<=",">=","==","!=","===","!==","==~","!=~"];const ops:string[]=["Add","Sub","Mul","Div","Mod","Pow","And","Or","Xor","Shl","Shr","Ushr","Lt","Gt","Le","Ge","Same","Differ","Same","Differ","Equal","Unequal"];const at:number=arrayIndex(known,i.text);if(at<0)this.fail("Operador sin contrato sobre un any: "+i.text,i.source);return `${A}${name}<ets::ir::Op::${ops[at]}>(${all})`;}
     if(name=="static"||name=="staticAll"){
@@ -1575,7 +1575,7 @@ const text=`struct ${this.typeName(id)}{std::variant<${_cppLoop65Result.join(","
     // Con guarda: la misma definición puede llegar por program.hpp y por la
     // cabecera de una librería (los nombres son estables, la guarda también).
     let guarded:string[]=[];for(let k:number=0;k<this.layoutOutput.length;k=k+1)guarded.push(typeGuard(this.layoutName(this.layoutIds[k]),this.layoutOutput[k]));
-    if(this.refs)guarded.push(this.objectClasses());
+    if(this.refs)guarded.push(this.objectClasses());else if(this.dynamic)guarded.push("template<class F> void ets::ir::visit_object(const Ref&,F&&){}");
     return guarded.join("\n");
   }
   // Una clase con hijas: as<T>() y is<T>() valen también para ellas.
