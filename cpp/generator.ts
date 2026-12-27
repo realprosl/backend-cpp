@@ -450,7 +450,7 @@ let _cppLoop33Result:string[]=[];
 const _cppLoop33Input:number[]=a.arguments.slice(0,-1);
 for(let k:number=0;k<_cppLoop33Input.length;k=k+1){
 const x:number=_cppLoop33Input[k];
-_cppLoop33Result.push(this.convert(`x${k}`,args[k],x));continue;
+_cppLoop33Result.push(k<args.length?this.convert(`x${k}`,args[k],x):`${this.cppTypeId(x)}{}`);continue;
 }
 const call=`fn(${_cppLoop33Result.join(",")})`;
       {
