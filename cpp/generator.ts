@@ -365,6 +365,7 @@ this.headers.add(_cppLoop51Result?"runtime/ets_http_drogon.hpp":"runtime/ets_htt
   }
   convert(value:string,from:number,to:number):string {
     if(this.project.types[to]=="never")return "ets::Never{}";
+    if(this.project.types[from]=="never"&&this.project.types[to]!="void")return `([&]()->${this.cppTypeId(to)}{(void)(${value});std::abort();}())`;
     if(from==to)return value;
     const a=this.shape(from);const  b=this.shape(to);const  T=this.cppTypeId(to);
     if(this.refs){const shared:string=this.convertShared(value,from,to);if(shared!="")return shared;}
