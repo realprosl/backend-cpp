@@ -143,7 +143,10 @@ export class IrCppGenerator {
   isRef(id:number):boolean{if(!this.refs||id<0)return false;const s=this.shape(id);if(["rc","constRc"].includes(s.kind))return this.record(s.arguments[0]);if(s.kind!="sum")return false;for(const part of s.arguments)if(!this.isRef(part))return false;return true;}
   isShared(id:number):boolean{return id>=0&&["rc","constRc"].includes(this.shape(id).kind);}
   inspectedMembers(id:number):string{
-    const s=this.shape(id);const known:string=this.inspected.get(s.symbolId)??"";if(known==""||this.isInterface(id))return "";const text:string=known.slice(1,known.length);
+    const s=this.shape(id);
+    // A & { b?: T }: los opcionales de cada parte.
+    if(s.kind=="intersection"&&!this.isInterface(id)){let all:string[]=[];for(const part of s.arguments){let base:number=part;const outer=this.shape(part);if(outer.kind=="rc")base=outer.arguments[0];const inner=this.shape(base);const label:string=inner.symbolId;const own:string=this.inspected.get(label)??"";if(own.startsWith("i")&&own.length>1)all.push(own.slice(1,own.length));}return all.length==0?"":`static constexpr const char* ets_optional=${quoteCpp(","+all.join(",")+",")};`;}
+    const known:string=this.inspected.get(s.symbolId)??"";if(known==""||this.isInterface(id))return "";const text:string=known.slice(1,known.length);
     if(known.startsWith("i"))return text==""?"":`static constexpr const char* ets_optional=${quoteCpp(","+text+",")};`;
     const failure:boolean=["name","message","cause"].every((name:string):boolean=>s.names.includes(name));
     return `static constexpr const char* ets_class=${quoteCpp(text)};${failure?"static constexpr bool ets_error=true;":""}`;
