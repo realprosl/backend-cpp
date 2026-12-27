@@ -235,7 +235,7 @@ export class IrCppGenerator {
     if(this.refs){
       if(this.isRef(id))return "ets::ir::Ref";
       if(s.kind=="rc"||s.kind=="constRc")return `ets::ir::Rc<${this.cppTypeId(a[0])}>`;
-      if(s.kind=="weak")return `ets::ir::Weak<${this.record(a[0])?"ets::ir::Ref":`ets::ir::Rc<${this.cppTypeId(a[0])}>`}>`;
+      if(s.kind=="weak")return `ets::ir::Weak<${this.record(a[0])?"ets::ir::Ref":this.shape(a[0]).kind=="function"?this.cppTypeId(a[0]):`ets::ir::Rc<${this.cppTypeId(a[0])}>`}>`;
       if(s.kind=="iterator"&&this.isShared(a[0])&&["Map","Set"].includes(this.shape(this.inner(a[0])).kind))return `ets::ir::TableCursor<${this.cppTypeId(this.inner(a[0]))}>`;
     }
     if(recordKinds.includes(s.kind)||sumKinds.includes(s.kind))return `${this.typeName(id)}`;
