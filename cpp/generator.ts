@@ -461,7 +461,7 @@ for(let k:number=0;k<_cppLoop56Input.length;k=k+1){
 const x:number=_cppLoop56Input[k];
 _cppLoop56Result.push(`${this.parameterType(x)} x${k}`);continue;
 }
-const lambda:string=`([fn=${value}](${_cppLoop56Result.join(",")})mutable->${this.cppTypeId(ret)}{${this.project.types[ret]=="void"?`${call};`:`return ${this.convert(call,a.arguments[a.arguments.length-1],ret)};`}})`;
+const lambda:string=`([fn=${value}](${_cppLoop56Result.join(",")})mutable->${this.cppTypeId(ret)}{${this.project.types[ret]=="void"?`${this.shape(a.arguments[a.arguments.length-1]).kind=="Promise"?"(void)":""}${call};`:`return ${this.convert(call,a.arguments[a.arguments.length-1],ret)};`}})`;
       // Sigue siendo la misma función: off(f) la encuentra.
       return this.refs?`([&](){const auto fn=${value};return ${T}(${lambda.replace(`fn=${value}`,"fn")},fn.identity());}())`:lambda;}
     }
