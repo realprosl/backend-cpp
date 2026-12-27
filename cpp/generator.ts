@@ -1575,7 +1575,7 @@ const text=`struct ${this.typeName(id)}{std::variant<${_cppLoop65Result.join(","
     // Con guarda: la misma definición puede llegar por program.hpp y por la
     // cabecera de una librería (los nombres son estables, la guarda también).
     let guarded:string[]=[];for(let k:number=0;k<this.layoutOutput.length;k=k+1)guarded.push(typeGuard(this.layoutName(this.layoutIds[k]),this.layoutOutput[k]));
-    if(this.refs)guarded.push(this.objectClasses());else if(this.dynamic)guarded.push("template<class F> void ets::ir::visit_object(const Ref&,F&&){}");
+    if(this.refs)guarded.push(this.objectClasses());
     return guarded.join("\n");
   }
   // Una clase con hijas: as<T>() y is<T>() valen también para ellas.
@@ -2222,7 +2222,7 @@ const c:IrRuntimeContract=_cppLoop50Input[_cppLoop50Index];
 _cppLoop50Result.push(c.capability);continue;
 }
 let capabilities:string[]=uniqueStrings(_cppLoop50Result);if(this.throws)capabilities.push("exceptions");capabilities.sort();
-    const lead:string[]=[...(this.refs&&(workers||this.headers.values.includes("runtime/ets_http_httplib.hpp")||this.headers.values.includes("runtime/ets_http_drogon.hpp"))?["#define ETS_ATOMIC_REFS"]:[]),...(this.dynamic?["#define ETS_DYNAMIC"]:[]),"// Generated from verified ets-ir-2. No source AST is used.","#include <array>\n#include <tuple>\n#include <functional>\n#include <iterator>\n#include <variant>"];
+    const lead:string[]=[...(this.refs&&(workers||this.headers.values.includes("runtime/ets_http_httplib.hpp")||this.headers.values.includes("runtime/ets_http_drogon.hpp"))?["#define ETS_ATOMIC_REFS"]:[]),...(this.dynamic?["#define ETS_DYNAMIC"+(this.refs?"":"\n#define ETS_PLAIN_OBJECTS")]:[]),"// Generated from verified ets-ir-2. No source AST is used.","#include <array>\n#include <tuple>\n#include <functional>\n#include <iterator>\n#include <variant>"];
     const translationUnit:string[]=[...lead,...includes,...forwards,...printerPrototypes,declarations,...printers,...globals,...prototypes,...bodies,...anyTables,main,""];
     let result=new IrCppResult(translationUnit.join("\n"),this.headers.values.sort(),this.backends,capabilities);result.links=this.links;
     // Modo por módulo (#178): la cabecera común solo cambia si cambian tipos,
