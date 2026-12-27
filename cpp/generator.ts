@@ -144,7 +144,10 @@ export class IrCppGenerator {
   dynamic:boolean;anyDeclared:string[];
   isShared(id:number):boolean{return id>=0&&["rc","constRc"].includes(this.shape(id).kind);}
   inspectedMembers(id:number):string{
-    const s=this.shape(id);const known:string=this.inspected.get(s.symbolId)??"";if(known==""||this.isInterface(id))return "";const text:string=known.slice(1,known.length);
+    const s=this.shape(id);
+    // A & { b?: T }: los opcionales de cada parte.
+    if(s.kind=="intersection"&&!this.isInterface(id)){let all:string[]=[];for(const part of s.arguments){let base:number=part;const outer=this.shape(part);if(outer.kind=="rc")base=outer.arguments[0];const inner=this.shape(base);const label:string=inner.symbolId;const own:string=this.inspected.get(label)??"";if(own.startsWith("i")&&own.length>1)all.push(own.slice(1,own.length));}return all.length==0?"":`static constexpr const char* ets_optional=${quoteCpp(","+all.join(",")+",")};`;}
+    const known:string=this.inspected.get(s.symbolId)??"";if(known==""||this.isInterface(id))return "";const text:string=known.slice(1,known.length);
     if(known.startsWith("i"))return text==""?"":`static constexpr const char* ets_optional=${quoteCpp(","+text+",")};`;
     const failure:boolean=["name","message","cause"].every((name:string):boolean=>s.names.includes(name));
     return `static constexpr const char* ets_class=${quoteCpp(text)};${failure?"static constexpr bool ets_error=true;":""}`;
@@ -418,6 +421,7 @@ this.headers.add(_cppLoop51Result?"runtime/ets_http_drogon.hpp":"runtime/ets_htt
   }
   convert(value:string,from:number,to:number):string {
     if(this.project.types[to]=="never")return "ets::Never{}";
+    if(this.project.types[from]=="never"&&this.project.types[to]!="void")return `([&]()->${this.cppTypeId(to)}{(void)(${value});std::abort();}())`;
     if(from==to)return value;if(this.dynamic&&this.shape(from).kind==this.shape(to).kind&&this.cppTypeId(from)==this.cppTypeId(to)&&["function","Promise","array","Map","Set","any"].includes(this.shape(from).kind))return value;
     const a=this.shape(from);const  b=this.shape(to);const  T=this.cppTypeId(to);
     if(this.refs){const shared:string=this.convertShared(value,from,to);if(shared!="")return shared;}
@@ -437,6 +441,8 @@ this.headers.add(_cppLoop51Result?"runtime/ets_http_drogon.hpp":"runtime/ets_htt
     if(this.numeric(from)&&this.numeric(to))return `ets::ir::cast<${T}>(${value})`;
     if(a.kind=="enum")return this.convert(value,a.arguments[0],to);
     if(b.kind=="enum")return this.convert(value,from,b.arguments[0]);
+    // Iterable<T> con una lista, un Set, un Map o un string: un generador que la recorre.
+    if(b.kind=="Generator"&&a.kind!="Generator"&&b.arguments.length==1)return `ets::ir::iterate<${this.cppTypeId(b.arguments[0])}>(${this.isShared(from)?`*(${value})`:value})`;
     if(this.project.types[to]=="string"&&this.project.types[from]=="bigint")return `ets::bigint_toString(${value})`;
     if(this.project.types[to]=="string")return a.numericKind=="integer"?`std::to_string(${value})`:`ets::concat(${value})`;
     if(b.kind=="Optional"&&a.kind!="Optional")return `${T}::some(${this.convert(value,from,b.arguments[0])})`;
@@ -501,7 +507,7 @@ let _cppLoop33Result:string[]=[];
 const _cppLoop33Input:number[]=a.arguments.slice(0,-1);
 for(let k:number=0;k<_cppLoop33Input.length;k=k+1){
 const x:number=_cppLoop33Input[k];
-_cppLoop33Result.push(this.convert(`x${k}`,args[k],x));continue;
+_cppLoop33Result.push(k<args.length?this.convert(`x${k}`,args[k],x):`${this.cppTypeId(x)}{}`);continue;
 }
 const call=`fn(${_cppLoop33Result.join(",")})`;
       {
@@ -511,7 +517,7 @@ for(let k:number=0;k<_cppLoop56Input.length;k=k+1){
 const x:number=_cppLoop56Input[k];
 _cppLoop56Result.push(`${this.parameterType(x)} x${k}`);continue;
 }
-const lambda:string=`([fn=${value}](${_cppLoop56Result.join(",")})mutable->${this.cppTypeId(ret)}{${this.project.types[ret]=="void"?`${call};`:`return ${this.convert(call,a.arguments[a.arguments.length-1],ret)};`}})`;
+const lambda:string=`([fn=${value}](${_cppLoop56Result.join(",")})mutable->${this.cppTypeId(ret)}{${this.project.types[ret]=="void"?`${this.shape(a.arguments[a.arguments.length-1]).kind=="Promise"?"(void)":""}${call};`:`return ${this.convert(call,a.arguments[a.arguments.length-1],ret)};`}})`;
       // Sigue siendo la misma función: off(f) la encuentra.
       return this.refs?`([&](){const auto fn=${value};return ${T}(${lambda.replace(`fn=${value}`,"fn")},fn.identity());}())`:lambda;}
     }
@@ -634,6 +640,8 @@ const branches=_cppLoop5Result.join("");
     if(p.kind=="checkedView")return sumKinds.includes(this.shape(parent.typeId).kind)?`ets::ir::view(std::get<${arrayIndex(this.choices(parent.typeId),p.typeId)}>(${raw}.data))`:this.isInterface(parent.typeId)&&this.refClass(p.typeId)?`ets::ir::view(std::get<${this.boxOf(p.typeId)}>(${raw}.data).get())`:this.isInterface(parent.typeId)?`ets::ir::view(ets::ir::concrete<${this.cppTypeId(p.typeId)}>(${raw}.data))`:this.place(f,p.base);
     if(p.kind=="index") {
       const s=this.shape(parent.typeId);
+      // o[clave] con la clave de un conjunto cerrado: el campo con ese nombre.
+      if(["interface","record"].includes(s.kind)){let text:string=`const auto& k=v${p.index}.get();`;for(let at:number=0;at<s.names.length;at=at+1)if(s.fields[at]==p.typeId)text=text+`if(k==${quoteCpp(s.names[at])}){return (${this.refBase(f,p.base)>=0?`${this.accessor(parent.typeId,at)}(${this.place(f,this.refBase(f,p.base))}.get())`:this.field(raw,parent.typeId,at)});}`;return `([&]()->decltype(auto){${text}ets::ir::missing_field();}())`;}
       if(["tuple","pack"].includes(s.kind))return `ets::ir::view(std::get<${this.constantIndex(f,p.index)}>(${raw}))`;
       if(this.project.types[parent.typeId]=="string")return this.fail("Los índices de string requieren una lectura, no un place escribible",p.source);
       if(this.rangeFast>=0&&id<this.rangeSafe.length&&this.rangeSafe[id]==this.rangeFast)return `ets::ir::view(ets::ir::raw_item(${raw},v${p.index}.get()))`;
@@ -973,7 +981,7 @@ value=`${i.text}(${_cppLoop31Result.join(",")})`;}}break;
           const position=`v${cursor}.get()++`;const  map=shape.kind=="Map";
           value=`([&](){const auto& it=(${base}).entryAt(${position});return ${definition.text=="keys"?(map?"it.first":"it"):map?"std::make_tuple(it.first,it.second)":"it"};}())`;
         } else if(definition.text=="keys")value=`static_cast<${T}>(v${cursor}.get()++)`;
-        else if(this.project.types[this.inner(place.typeId)]=="string")value=`std::string(1,(${base}).at(v${cursor}.get()++))`;
+        else if(this.project.types[this.inner(place.typeId)]=="string")value=`ets::string_next(${base},v${cursor}.get())`;
         else {const element=`(${base}).at(v${cursor}.get()++)`;value=(["ref","constRef"].includes(this.shape(i.typeId).kind)?`std::addressof(ets::ir::read(${element}))`:this.shape(i.typeId).resource?`std::move(${element})`:element);}
         break;
       }
@@ -1526,7 +1534,7 @@ ${[...locals,...values,...awaited,...initialize,this.neverSuspends(f)?"if(false)
   ownStruct(id:number):string {
     const s=this.shape(id);let fields:string="";let visits:string="";
     for(const f of s.fields)this.layoutDependency(f);
-    for(let k:number=0;k<s.fields.length;k=k+1){fields=fields+`ets::ir::Field<${this.cppTypeId(s.fields[k])}> f${k};`;visits=visits+"f("+quoteCpp(s.names[k])+",f"+numberToString(k)+");";}
+    for(let k:number=0;k<s.fields.length;k=k+1){fields=fields+`ets::ir::Field<${this.cppTypeId(s.fields[k])}> f${k};`;if(!s.names[k].startsWith("__priv_"))visits=visits+"f("+quoteCpp(s.names[k])+",f"+numberToString(k)+");";}
     return `struct ${this.typeName(id)}_Own{${fields}template<class F>void ets_fields(F&& f){${visits}}template<class F>void ets_fields(F&& f)const{${visits}}${this.typedFields(id)}${this.inspectedMembers(id)}bool operator==(const ${this.typeName(id)}_Own&)const=default;};`;
   }
   // En layoutIds, -(id+2) es el registro propio de la interfaz id.
@@ -1555,7 +1563,7 @@ _cppLoop36Result.push(`ets::ir::Field<${this.cppTypeId(t)}> f${k};`);continue;
 }
 // Recorrido de campos por nombre (estatic:json): f("nombre", campo).
 let visits:string[]=[];
-for(let k:number=0;k<s.fields.length;k=k+1)visits.push("f("+quoteCpp(k<s.names.length?s.names[k]:"f"+k)+",f"+k+");");
+for(let k:number=0;k<s.fields.length;k=k+1)if(k>=s.names.length||!s.names[k].startsWith("__priv_"))visits.push("f("+quoteCpp(k<s.names.length?s.names[k]:"f"+k)+",f"+k+");");
 const fieldsVisitor="template<class F>void ets_fields(F&& f){"+visits.join("")+"}template<class F>void ets_fields(F&& f)const{"+visits.join("")+"}";
 const text=`struct ${this.typeName(id)}${base>=0?`:${this.typeName(base)}`:""}{${_cppLoop36Result.join("")}${fieldsVisitor}${this.typedFields(id)}${this.inspectedMembers(id)}bool operator==(const ${this.typeName(id)}&)const=default;};`;this.layoutOutput.push(text);}
     else{for(const a of this.choices(id))this.layoutDependency(a);
@@ -1833,6 +1841,7 @@ return `${object}.${method.startsWith("stringify")?"stringify":method}(${base=="
     // split están en runtime/lib/regexp.hpp: se registra para la cabecera de
     // esta función (#377; antes llegaba porque todo incluía program.hpp).
     if(["match","matchAll","search","replace","replaceAll","split"].includes(method)&&this.usesRegexpLibrary())this.headers.add("runtime/lib/regexp.hpp");
+    if(method=="normalize")this.headers.add("runtime/ets_normalize.hpp");
     return `ets::string_${method}(${this.runtimeArguments(f,i)})`;
   }
   if(i.operands.length==0)this.fail(`Capacidad runtime no implementada: ${c.capability}`,i.source);
@@ -1886,6 +1895,7 @@ return `(${receiver}).${method=="delete"?"removeKey":method}(${_cppLoop49Result.
     if(method=="reverse")return `ets_reverse_vec(${receiver})`;
     if(method=="fill")return `ets_fill_vec<${E}>(${receiver}${this.operandList(f,i,1)})`;
     if(method=="toReversed")return `ets_to_reversed_vec(${receiver})`;
+    if(method=="setLength")return `ets_set_length(${receiver}${this.operandList(f,i,1)})`;
     if(method=="splice")return `ets_splice_vec<${E}>(${receiver}${this.operandList(f,i,1)})`;
     if(method=="toSpliced")return `ets_to_spliced_vec<${E}>(${receiver}${this.operandList(f,i,1)})`;
     if(method=="keys")return `ets_keys_vec(${receiver})`;
