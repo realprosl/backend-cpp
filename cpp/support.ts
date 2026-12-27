@@ -9,6 +9,8 @@ export function quoteCpp(value:string):string{
   if(c=='"'||c=="\\")output+="\\"+c;
   else if(c=="\n")output+="\\n";else if(c=="\r")output+="\\r";else if(c=="\t")output+="\\t";
   else if(n<32||n==127)output+="\\"+octal.charAt(Math.floor(n/64))+octal.charAt(Math.floor(n/8)%8)+octal.charAt(n%8);
+  // ??= entre comillas es un trígrafo de C++.
+  else if(c=="?"&&k>0&&value.charAt(k-1)=="?")output+="\\?";
   else output+=c;
  }
  return output+'"';
