@@ -176,7 +176,8 @@ export class IrCppGenerator {
     if(name=="from")return `${A}from_moved<${this.typedType(f.values[i.operands[0]])}>(${all})`;
     if(name=="to"){this.anyAsync(i.typeId);return `${A}to<${this.typedType(i.typeId)}>(${all},${text})`;}
     if(name=="promise"){this.anyAsync(i.typeId);return `${A}to<${this.typedType(i.typeId)}>(${A}from_moved<${this.typedType(f.values[i.operands[0]])}>(${all}),${text})`;}
-    if(name=="await"){this.anyAsync(i.typeId);return `${A}await(${all})`;}
+    if(["await","all","race","any","allSettled"].includes(name)){this.anyAsync(i.typeId);return `${A}${name=="allSettled"?"all_settled":name}(${all})`;}
+    if(name=="print")return `${i.text}(${A}line(${all}))`;
     if(name=="get")return `([](const ets::ir::Any& object){static ets::ir::AnySite site{${text}};return ${A}get(site,object);}(${all}))`;
     if(name=="method"||name=="methodAll"){const split:number=i.text.indexOf(" ",0);return `([&]{static ets::ir::AnySite site{${quoteCpp(i.text.slice(0,split))},${quoteCpp(i.text.slice(split+1,i.text.length))}};return ${A}${name=="method"?"send":"send_all"}(site,${all});}())`;}
     if(name=="set")return `${A}set(${args[0]},${text},${args[1]})`;
@@ -1796,6 +1797,7 @@ return `(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}).${met
     if(method=="allSettled")return `ets::task_all_settled<${this.cppTypeId(this.shape(this.shape(i.typeId).arguments[0]).arguments[0])}>(${this.operand(f,i,0)})`;
     if(method=="settle")return `ets::task_settle<${this.cppTypeId(this.shape(i.typeId).arguments[0])}>(${this.operand(f,i,0)})`;
     if(method=="any"&&this.throws)return `ets::task_any(${this.operand(f,i,0)})`;
+    if(method=="all"&&this.dynamic&&this.shape(this.shape(i.typeId).arguments[0]).kind=="any"){this.headers.add("runtime/ets_any_async.hpp");return `ets::ir::any_listed(ets::task_all(${this.operand(f,i,0)}))`;}
     return `ets::${method=="all"?"task_all":"task_race"}(${this.operand(f,i,0)})`;
   }
   if(base=="!Object"){
