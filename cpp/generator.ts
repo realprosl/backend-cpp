@@ -644,7 +644,7 @@ const branches=_cppLoop5Result.join("");
       if(["interface","record"].includes(s.kind)){let text:string=`const auto& k=v${p.index}.get();`;for(let at:number=0;at<s.names.length;at=at+1)if(s.fields[at]==p.typeId)text=text+`if(k==${quoteCpp(s.names[at])}){return (${this.refBase(f,p.base)>=0?`${this.accessor(parent.typeId,at)}(${this.place(f,this.refBase(f,p.base))}.get())`:this.field(raw,parent.typeId,at)});}`;return `([&]()->decltype(auto){${text}ets::ir::missing_field();}())`;}
       if(["tuple","pack"].includes(s.kind))return `ets::ir::view(std::get<${this.constantIndex(f,p.index)}>(${raw}))`;
       if(this.project.types[parent.typeId]=="string")return this.fail("Los índices de string requieren una lectura, no un place escribible",p.source);
-      if(this.rangeFast>=0&&id<this.rangeSafe.length&&this.rangeSafe[id]==this.rangeFast)return `ets::ir::view(ets::ir::raw_item(${raw},v${p.index}.get()))`;
+      if(this.rangeFast>=0&&id<this.rangeSafe.length&&this.rangeSafe[id]==this.rangeFast)return `ets::ir::view(ets::ir::raw_item(${raw},v${p.index}.get())${s.kind=="array"&&this.project.types[s.arguments[0]]=="boolean"?".value":""})`;
       return `ets::ir::view(ets::ir::item(${raw},v${p.index}.get())${s.kind=="array"&&this.project.types[s.arguments[0]]=="boolean"?".value":""})`;
     }
     return this.fail(`Place C++ desconocido: ${p.kind}`,p.source);
@@ -1100,6 +1100,15 @@ const matches=_cppLoop15Result;
   }
   // Escalares y strings, que se pueden leer del sitio sin copiarlos a un temporal.
   plainType(id:number):boolean{return this.project.types[id]=="string"||this.project.types[id]=="boolean"||this.numeric(id);}
+  // Literal entero exacto en [-10^15+1, 10^15-1] para comparar directo contra i64 sin pasar por double.
+  safeInt64Literal(text:string):string{
+    const raw:string=text.endsWith(".0")?text.slice(0,text.length-2):text;
+    if(raw.length==0)return "";
+    const start:number=raw.charAt(0)=="-"?1:0;const digits:number=raw.length-start;
+    if(digits==0||digits>15)return "";
+    for(let k:number=start;k<raw.length;k=k+1)if(!"0123456789".includes(raw.charAt(k)))return "";
+    return raw=="-0"?"0LL":raw+"LL";
+  }
   // Un literal usado una sola vez; los strings, como string_view (sin construirlos).
   inlineLiteral(i:constRef<IrInstruction>):string{
     const text:string=this.literal(i.text,i.typeId);
@@ -1121,9 +1130,13 @@ const matches=_cppLoop15Result;
         if(!this.literalElement(f.values[left])||!this.literalElement(f.values[right]))continue;
         const text:boolean=this.project.types[f.values[left]]=="string"||this.project.types[f.values[right]]=="string";
         if(text&&(!compares||this.project.types[f.values[left]]!=this.project.types[f.values[right]]))continue;
+        const i64Compare:boolean=compares&&(this.project.types[f.values[left]]=="i64"||this.project.types[f.values[right]]=="i64");
         for(const value of i.operands)if(uses[value]==1&&blocks[value]==b&&this.inlined[value]==""){
           const source:rc<IrInstruction>=f.blocks[b].instructions[positions[value]];
-          if(source.op=="constant"&&this.literalElement(source.typeId)&&!(text&&uses[left]==1&&uses[right]==1&&blocks[left]==b&&blocks[right]==b&&value==right&&f.blocks[b].instructions[positions[left]].op=="constant"))this.inlined[value]=this.inlineLiteral(source);
+          if(source.op=="constant"&&this.literalElement(source.typeId)&&!(text&&uses[left]==1&&uses[right]==1&&blocks[left]==b&&blocks[right]==b&&value==right&&f.blocks[b].instructions[positions[left]].op=="constant")){
+            const promoted:string=i64Compare&&this.project.types[source.typeId]=="number"?this.safeInt64Literal(source.text):"";
+            this.inlined[value]=promoted!=""?promoted:this.inlineLiteral(source);
+          }
         }
       }else if(i.op=="runtimeCall"&&i.contract>=0&&this.project.runtimeContracts[i.contract].name=="array.includes"){
         if(uses[left]!=1||blocks[left]!=b)continue;
@@ -1157,7 +1170,7 @@ const matches=_cppLoop15Result;
       for(let t:number=0;t<this.project.types.length;t=t+1){
         const s=this.shape(t);
         this.rangeKinds.int64.push(this.project.types[t]=="i64");
-        this.rangeKinds.array.push(s.kind=="array"&&this.project.types[s.arguments[0]]!="boolean");
+        this.rangeKinds.array.push(s.kind=="array");
         this.rangeKinds.scalar.push(this.numeric(t)||this.project.types[t]=="boolean");
       }
     }
@@ -1187,7 +1200,10 @@ const matches=_cppLoop15Result;
   rangeGuard(f:constRef<IrFunction>,loop:RangeLoop,n:number):string{
     let jPlace:number=-1;
     for(const i of f.blocks[loop.header].instructions)if(i.op=="load"&&i.place>=0&&placeKey(f.places[i.place],i.place)==loop.counter)jPlace=i.place;
-    let text:string=`bool ets_ok=true;bool ets_in=true;const int64_t ets_j0=${this.place(f,jPlace)}.get();const int64_t ets_jn=${this.rangeExpr(f,loop,loop.bound,"0")};if(ets_j0<ets_jn){const int64_t ets_jh=ets_jn-1;`;
+    const cond:string=loop.inclusive?"ets_j0<=ets_jn":"ets_j0<ets_jn";
+    const hiExpr:string=loop.inclusive?"ets_jn":"ets_jn-1";
+    const stepCheck:string=loop.step>=0?`const int64_t ets_step=${this.rangeExpr(f,loop,loop.step,"0")};ets_in=ets_in&&ets_step>0;(void)ets::ir::xadd(ets_ok,ets_jh,ets_step);`:"";
+    let text:string=`bool ets_ok=true;bool ets_in=true;const int64_t ets_j0=${this.place(f,jPlace)}.get();const int64_t ets_jn=${this.rangeExpr(f,loop,loop.bound,"0")};if(${cond}){const int64_t ets_jh=${hiExpr};${stepCheck}`;
     let done:string[]=[];
     for(const place of loop.accesses){
       const p:rc<IrPlace>=f.places[place];
@@ -1432,9 +1448,15 @@ for(let operand:number=0;operand<i.operands.length;operand=operand+1){const valu
 if(i.op=="store"&&this.inlined[i.operands[0]]=="/**/")continue;
 let previous:number=_cppLoop58Index-1;while(previous>=0&&_cppLoop58Input[previous].op=="endBorrow")previous=previous-1;
 if(i.op=="store"&&!this.looseField(f,i.place)&&i.operands.length==1&&this.inlined[i.operands[0]]==""&&uses[i.operands[0]]==1&&previous>=0&&_cppLoop58Input[previous].result==i.operands[0]){
- // Un valor recién calculado se guarda sin pasar por el temporal. Solo en una variable entera:
- // en a[i] o a.b, calcular el valor podría cambiar el sitio al que apunta.
- const direct:string=f.places[i.place].base<0?this.forwardable(f,_cppLoop58Input[previous],_cppLoop58Result):"";
+ // Un valor recién calculado (o una lectura directa de otra variable entera) se guarda sin pasar por el temporal.
+ // Solo en una variable entera: en a[i] o a.b, calcular el valor podría cambiar el sitio al que apunta.
+ const prevInst:rc<IrInstruction>=_cppLoop58Input[previous];
+ let direct:string=f.places[i.place].base<0?this.forwardable(f,prevInst,_cppLoop58Result):"";
+ if(direct==""&&f.places[i.place].base<0&&prevInst.op=="load"&&prevInst.place>=0&&f.places[prevInst.place].kind=="local"&&f.places[prevInst.place].base<0&&!this.looseField(f,prevInst.place)&&f.places[prevInst.place].typeId==f.places[i.place].typeId&&placeKey(f.places[prevInst.place],prevInst.place)!=placeKey(f.places[i.place],i.place)){
+  let at:number=_cppLoop58Result.length-1;while(at>=0&&_cppLoop58Result[at].startsWith("// end lease "))at=at-1;
+  const prefix:string=`v${prevInst.result}.set(`;
+  if(at>=0&&_cppLoop58Result[at].startsWith(prefix)&&_cppLoop58Result[at].endsWith(");"))direct=_cppLoop58Result[at].slice(prefix.length,_cppLoop58Result[at].length-2);
+ }
  if(direct!=""){this.dropForwarded(_cppLoop58Result);forwarded[i.operands[0]]=true;}
  _cppLoop58Result.push(this.place(f,i.place)+".set("+(direct!=""?direct:"v"+numberToString(i.operands[0])+".take()")+");");continue;
 }

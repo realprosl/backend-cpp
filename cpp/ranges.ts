@@ -10,9 +10,9 @@ import {IrFunction,IrInstruction,IrPlace,IrBlock} from "../../ir/model";
 //
 // Todo es conservador: lo que no encaja en el patrón se queda como estaba.
 export class RangeLoop {
-  header:number;back:number;blocks:number[];counter:number;bound:number;
+  header:number;back:number;blocks:number[];counter:number;bound:number;step:number;inclusive:boolean;
   accesses:number[];defBlock:number[];defAt:number[];
-  constructor(header:number,back:number){this.header=header;this.back=back;this.blocks=[];this.counter=-1;this.bound=-1;this.accesses=[];this.defBlock=[];this.defAt=[];}
+  constructor(header:number,back:number){this.header=header;this.back=back;this.blocks=[];this.counter=-1;this.bound=-1;this.step=-1;this.inclusive=false;this.accesses=[];this.defBlock=[];this.defAt=[];}
 }
 export function placeKey(p:rc<IrPlace>,id:number):number{return p.global>=0?1000000+p.global:id;}
 function isDigits(text:string):boolean{if(text.length==0||text.length>17)return false;for(let k:number=0;k<text.length;k=k+1)if(!"0123456789".includes(text.charAt(k)))return false;return true;}
@@ -114,10 +114,10 @@ export function planRangeLoops(f:constRef<IrFunction>,types:RangeTypes):RangeLoo
       ok=false;
     }
     if(!ok)continue;
-    // Contador: `j < B` en el encabezado y un único `j = j + 1` en `back`.
+    // Contador: `j < B` o `j <= B` en el encabezado y un único `j = j + paso` en `back` con paso invariante.
     if(hb.instructions.length==0)continue;
     const cmp:rc<IrInstruction>=hb.instructions[hb.instructions.length-1];
-    if(cmp.op!="binary"||cmp.text!="<"||cmp.result!=hb.value||cmp.operands.length!=2)continue;
+    if(cmp.op!="binary"||(cmp.text!="<"&&cmp.text!="<=")||cmp.result!=hb.value||cmp.operands.length!=2)continue;
     for(const i of hb.instructions)if(i.op!="constant"&&i.op!="load"&&i.op!="binary")ok=false;
     if(!ok)continue;
     if(!analysis.has(cmp.operands[0])||!analysis.isInt64(f,cmp.operands[0]))continue;
@@ -125,22 +125,23 @@ export function planRangeLoops(f:constRef<IrFunction>,types:RangeTypes):RangeLoo
     if(jLoad.op!="load")continue;
     const key:number=analysis.variable(f,jLoad);if(key<0)continue;
     analysis.counterKey=key;
-    let steps:number=0;let stepOk:boolean=false;
+    let steps:number=0;let stepValue:number=-1;
     for(const b of blocks)for(const i of f.blocks[b].instructions){
       if(i.op!="store"||f.places[i.place].kind!="local"||placeKey(f.places[i.place],i.place)!=key)continue;
       steps+=1;
       if(b!=back||i.operands.length!=1)continue;
-      if(!analysis.has(i.operands[0]))continue;
+      if(!analysis.has(i.operands[0])||!analysis.isInt64(f,i.operands[0]))continue;
       const sum:rc<IrInstruction>=analysis.def(f,i.operands[0]);
       if(sum.op!="binary"||sum.text!="+"||sum.operands.length!=2||!analysis.has(sum.operands[0])||!analysis.has(sum.operands[1]))continue;
-      const l:rc<IrInstruction>=analysis.def(f,sum.operands[0]);const one:rc<IrInstruction>=analysis.def(f,sum.operands[1]);
-      if(l.op=="load"&&analysis.variable(f,l)==key&&one.op=="constant"&&one.text=="1"&&analysis.isInt64(f,i.operands[0]))stepOk=true;
+      const l:rc<IrInstruction>=analysis.def(f,sum.operands[0]);const r:rc<IrInstruction>=analysis.def(f,sum.operands[1]);
+      if(l.op=="load"&&analysis.variable(f,l)==key&&analysis.invariant(f,sum.operands[1]))stepValue=sum.operands[1];
+      else if(r.op=="load"&&analysis.variable(f,r)==key&&analysis.invariant(f,sum.operands[0]))stepValue=sum.operands[0];
     }
-    if(steps!=1||!stepOk)continue;
+    if(steps!=1||stepValue<0)continue;
     // El contador no se modifica en ningún otro sitio: quitarlo de `written` para `invariant`
     // se evita comparando con counterKey; el límite no puede depender de nada escrito en el bucle.
     if(!analysis.invariant(f,cmp.operands[1]))continue;
-    loop.counter=key;loop.bound=cmp.operands[1];
+    loop.counter=key;loop.bound=cmp.operands[1];loop.step=stepValue;loop.inclusive=cmp.text=="<=";
     // Accesos: solo en bloques que se ejecutan antes del paso (ni encabezado ni `back`).
     for(const b of blocks){
       if(b==header||b==back)continue;
@@ -149,7 +150,9 @@ export function planRangeLoops(f:constRef<IrFunction>,types:RangeTypes):RangeLoo
         const p:rc<IrPlace>=f.places[i.place];
         if(p.kind!="index")continue;
         const base:rc<IrPlace>=f.places[p.base];
-        if(base.kind!="local"||p.index<0)continue;
+        // Acepta array directo (`local`) y `Rc<array>` / `ref<array>` (`deref` de un `local` invariante).
+        const baseOk:boolean=base.kind=="local"||(base.kind=="deref"&&base.base>=0&&f.places[base.base].kind=="local");
+        if(!baseOk||p.index<0)continue;
         if(!(analysis.invariant(f,p.index)||analysis.affine(f,p.index)))continue;
         if(inList(loop.accesses,i.place))continue;
         // El lugar no puede usarse fuera del bucle (la guarda solo cubre este).
