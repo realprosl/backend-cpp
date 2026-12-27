@@ -151,7 +151,7 @@ export class IrCppGenerator {
   className(id:number):string{const symbol:string=this.shape(id).symbolId;const known:Optional<string>=this.classNames.get(symbol);return known.isPresent()?known.value():"";}
   refClass(id:number):boolean{return this.refs&&this.className(id).startsWith("ref ");}
   // Clases concretas que puede tener un Ref de ese tipo.
-  classesOf(id:number):number[]{let found:number[]=[];const s=this.shape(id);if(["rc","constRc"].includes(s.kind))return this.classesOf(s.arguments[0]);if(s.kind=="sum"){for(const part of s.arguments)for(const c of this.classesOf(part))if(!found.includes(c))found.push(c);return found;}if(!this.isInterface(id)){found.push(id);return found;}for(const c of s.variants)if(!found.includes(c))found.push(c);return found;}
+  classesOf(id:number):number[]{let found:number[]=[];const s=this.shape(id);if(["rc","constRc"].includes(s.kind))return this.classesOf(s.arguments[0]);if(s.kind=="sum"){for(const part of s.arguments)for(const c of this.classesOf(part))if(!found.includes(c))found.push(c);return found;}if(!this.isInterface(id)&&(s.kind!="record"||(s.variants.length==0&&s.tag!="abstract"))){found.push(id);return found;}for(const c of s.variants)if(!found.includes(c))found.push(c);return found;}
   // El tipo C++ con la clase de cada objeto a la vista, para leerlo de un JSON.
   typedType(id:number):string{
     const s=this.shape(id);const a:number[]=s.arguments;
@@ -165,6 +165,7 @@ export class IrCppGenerator {
   }
   // template<…> ets_typed: como ets_fields, con el tipo de cada campo.
   typedFields(id:number):string{if(!this.refs)return "";const s=this.shape(id);let visits:string="";for(let k:number=0;k<s.fields.length;k=k+1)visits=visits+`f(${quoteCpp(s.names[k])},std::type_identity<${this.typedType(s.fields[k])}>{},f${k});`;return `template<class F>void ets_typed(F&& f){${visits}}`;}
+  classOf(concrete:number,owner:number):boolean{let at:number=concrete;while(at>=0){if(at==owner)return true;if(this.shape(at).kind!="record")return false;at=this.shape(at).discriminatorType;}return false;}
   classList(id:number):string{let names:string[]=[];for(const c of this.classesOf(id))names.push(this.concreteType(c));return names.join(",");}
   // La alternativa de una interfaz por valor que guarda esa clase.
   boxOf(alt:number):string{return this.refClass(alt)?`ets::ir::Kept<${this.concreteType(alt)}>`:`ets::ir::Box<${this.concreteType(alt)}>`;}
@@ -292,7 +293,7 @@ return `ets::${s.kind}<${_cppLoop76Result.join(",")}>`;}
   }
   isInterface(id:number):boolean { return ["interface","intersection"].includes(this.shape(id).kind)&&(this.shape(id).methods.length>0||this.shape(id).variants.length>0); }
   // Interfaz solo con campos que además guarda clases compartidas: su propio registro es una alternativa más.
-  widened(id:number):boolean { return this.shape(id).variants.includes(id); }
+  widened(id:number):boolean { return this.shape(id).kind!="record"&&this.shape(id).variants.includes(id); }
   concreteType(alt:number):string { return this.widened(alt)?`${this.typeName(alt)}_Own`:this.cppTypeId(alt); }
   interfaceVariant(id:number):string { {
 let _cppLoop37Result:string[]=[];
@@ -766,7 +767,7 @@ const pieces=_cppLoop8Result;
         }break;
       }
       case "emptyRecord": value=`${T}{}`;break;
-      case "collection": value=i.operands.length==0?`${T}{}`:`${T}::from(${this.operand(f,i,0)})`;break;
+      case "collection": value=i.operands.length==0?`${T}{}`:`${T}::${i.text=="record"?"object":"from"}(${this.operand(f,i,0)})`;break;
       case "record": case "variant": {
         const shape=this.shape(i.typeId);
 let _cppLoop30Result:string[]=[];
@@ -800,6 +801,11 @@ let  fields=_cppLoop30Result;
       case "typeTag": {const id=this.inner(i.signature);const  name=this.project.types[id];value=this.literal(this.numeric(id)?"number":["string","boolean","symbol","bigint"].includes(name)?name:name=="void"?"undefined":"object",i.typeId);break;}
       case "typeTest": {
         {let tested:number=f.values[i.operands[0]];if(["ref","constRef"].includes(this.shape(tested).kind))tested=this.shape(tested).arguments[0];if(this.isRef(tested)){const value0:string=["ref","constRef"].includes(this.shape(f.values[i.operands[0]]).kind)?`(*(${this.operand(f,i,0,false)}))`:this.operand(f,i,0,false);value=`(${value0}).template is<${this.classList(i.signature)}>()`;break;}}
+        // Animal | undefined instanceof Dog: primero tiene que estar.
+        {const maybe=this.inner(f.values[i.operands[0]]);if(this.refs&&this.shape(maybe).kind=="Optional"&&this.isRef(this.shape(maybe).arguments[0])){value=`([](const auto& x){return x.isPresent()&&x.value().template is<${this.classList(i.signature)}>();}(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}))`;break;}}
+        // Animal | string instanceof Dog: el objeto puede estar en la alternativa Animal.
+        {const id0=this.inner(f.values[i.operands[0]]);let target:number=i.signature;if(this.isShared(target))target=this.shape(target).arguments[0];const wanted=this.shape(target);
+        if(this.refs&&this.shape(id0).kind=="sum"&&wanted.kind=="record"&&(wanted.discriminatorType>=0||wanted.variants.length>0||wanted.tag=="abstract")){value=`std::visit([](const auto& x)->bool{if constexpr(std::is_same_v<std::remove_cvref_t<decltype(x)>,ets::ir::Ref>)return x.template is<${this.classList(target)}>();else return false;},(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}).data)`;break;}}
         const id=this.inner(f.values[i.operands[0]]);value=(sumKinds.includes(this.shape(id).kind)?`(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}.data.index()==${arrayIndex(this.choices(id),i.signature)})`:this.isInterface(id)&&this.refClass(i.signature)&&this.shape(id).variants.includes(i.signature)?`std::holds_alternative<${this.boxOf(i.signature)}>(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}.data)`:this.isInterface(id)&&this.shape(id).variants.includes(i.signature)?`ets::ir::holds<${this.cppTypeId(i.signature)}>(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}.data)`:id==i.signature?"true":"false");break;}
       case "closure": value=this.closureExpression(f,i);break;
       case "call": case "taskCreate": {
@@ -830,7 +836,7 @@ value=`${this.operand(f,i,0)}(${_cppLoop25Result.join(",")})`;}break;
           const classes:number[]=this.classesOf(receiver);let bodies:string[]=[];
           for(const concrete of classes){
             const d=this.dispatch(receiver,concrete,i.text,i.signature);if(d.callee<0)this.fail("Dispatch de interfaz incompleto",i.source);const target=this.project.functions[d.callee];
-            let args:string[]=[this.isShared(target.parameterTypes[0])?"self":"object"];for(let n:number=1;n<i.operands.length;n=n+1){const formal:number=target.parameterTypes[n];args.push(this.dereferenceIfBorrowed(this.convert(this.operand(f,i,n),f.values[i.operands[n]],formal),formal));}
+            let args:string[]=[this.isShared(target.parameterTypes[0])?"self":"object"];for(let n:number=1;n<target.parameterTypes.length;n=n+1){if(n>=i.operands.length){args.push(`${this.cppTypeId(target.parameterTypes[n])}::none()`);continue;}const formal:number=target.parameterTypes[n];args.push(this.dereferenceIfBorrowed(this.convert(this.operand(f,i,n),f.values[i.operands[n]],formal),formal));}
             const call:string=`${this.functionName(d.callee)}(${args.join(",")})`;bodies.push(this.project.types[i.typeId]=="void"?`${call};return;`:`return ${this.convert(call,target.returns,i.typeId)};`);
           }
           value=this.perClass(this.operand(f,i,0,false),classes,returnType,bodies);break;
@@ -1215,7 +1221,7 @@ const matches=_cppLoop15Result;
   uncaught():string{
     if(!this.throws||this.errorType<0)return "";const names:string[]=this.shape(this.errorType).names;let shown:string="";
     for(const name of ["name","message"]){const at:number=arrayIndex(names,name);if(at>=0)shown=shown+(shown==""?"":"+std::string(\": \")+")+`std::string(${this.field("error",this.errorType,at)}.get())`;}
-    return `\n#include <exception>\n[[noreturn]] static void ets_uncaught(){auto current=std::current_exception();if(!current)std::abort();std::cout.flush();try{std::rethrow_exception(current);}catch(const ${this.cppTypeId(this.errorType)}& error){std::cerr<<"Uncaught "<<${shown==""?"\"Error\"":shown}<<std::endl;}catch(const std::exception& error){std::cerr<<"Uncaught "<<error.what()<<std::endl;}catch(...){std::abort();}exitProcess(1);}\n`;
+    return `\n#include <exception>\n[[noreturn]] static void ets_uncaught(){auto current=std::current_exception();if(!current)std::abort();std::cout.flush();try{std::rethrow_exception(current);}${this.project.refObjects?`catch(const ets::ir::Ref& error){std::cerr<<"Uncaught "<<ets::uncaught_text(error)<<std::endl;}`:`catch(const ${this.cppTypeId(this.errorType)}& error){std::cerr<<"Uncaught "<<${shown==""?"\"Error\"":shown}<<std::endl;}`}catch(const std::exception& error){std::cerr<<"Uncaught "<<error.what()<<std::endl;}catch(...){std::abort();}exitProcess(1);}\n`;
   }
   insideTry(f:constRef<IrFunction>,region:number,outer:number):boolean{let at:number=region;while(at>=0&&at!=outer)at=f.tries[at].parent;return at==outer;}
   caughtType(f:constRef<IrFunction>,region:number):number{for(const i of f.blocks[f.tries[region].handler].instructions)if(i.op=="caught"&&i.text==numberToString(region))return i.typeId;this.fail("Región try sin su error",f.source);return -1;}
@@ -1487,18 +1493,18 @@ ${[...locals,...values,...awaited,...initialize,this.neverSuspends(f)?"if(false)
       const own:string=this.ownStruct(id);const ownHeaders:string[]=this.headers.log.slice(headerMark,this.headers.log.length);this.layoutOutput.push(own);this.layoutIds.push(-id-2);this.layoutHeaders.push(ownHeaders);return;
     }
     if(this.isInterface(id)){const text=`struct ${this.typeName(id)}{${this.interfaceVariant(id)} data;bool operator==(const ${this.typeName(id)}&)const=default;};`;this.layoutOutput.push(text);}
-    else if(this.record(id)){for(const f of s.fields)this.layoutDependency(f);
+    else if(this.record(id)){const base:number=s.kind=="record"?s.discriminatorType:-1;const inherited:number=base>=0?this.shape(base).fields.length:0;if(base>=0)this.layoutEmit(base);for(const f of s.fields)this.layoutDependency(f);
 let _cppLoop36Result:string[]=[];
 const _cppLoop36Input:number[]=s.fields;
 for(let k:number=0;k<_cppLoop36Input.length;k=k+1){
-const t:number=_cppLoop36Input[k];
+const t:number=_cppLoop36Input[k];if(k<inherited)continue;
 _cppLoop36Result.push(`ets::ir::Field<${this.cppTypeId(t)}> f${k};`);continue;
 }
 // Recorrido de campos por nombre (estatic:json): f("nombre", campo).
 let visits:string[]=[];
 for(let k:number=0;k<s.fields.length;k=k+1)visits.push("f("+quoteCpp(k<s.names.length?s.names[k]:"f"+k)+",f"+k+");");
 const fieldsVisitor="template<class F>void ets_fields(F&& f){"+visits.join("")+"}template<class F>void ets_fields(F&& f)const{"+visits.join("")+"}";
-const text=`struct ${this.typeName(id)}{${_cppLoop36Result.join("")}${fieldsVisitor}${this.typedFields(id)}${this.inspectedMembers(id)}bool operator==(const ${this.typeName(id)}&)const=default;};`;this.layoutOutput.push(text);}
+const text=`struct ${this.typeName(id)}${base>=0?`:${this.typeName(base)}`:""}{${_cppLoop36Result.join("")}${fieldsVisitor}${this.typedFields(id)}${this.inspectedMembers(id)}bool operator==(const ${this.typeName(id)}&)const=default;};`;this.layoutOutput.push(text);}
     else{for(const a of this.choices(id))this.layoutDependency(a);
 let _cppLoop65Result:string[]=[];
 const _cppLoop65Input:number[]=this.choices(id);
@@ -1519,12 +1525,17 @@ const text=`struct ${this.typeName(id)}{std::variant<${_cppLoop65Result.join(","
     if(this.refs)guarded.push(this.objectClasses());
     return guarded.join("\n");
   }
+  // Una clase con hijas: as<T>() y is<T>() valen también para ellas.
+  subclassTest(id:number):string{
+    const s=this.shape(id);if(s.kind!="record"||(s.variants.length==0&&s.tag!="abstract"))return "";let cases:string="";
+    for(const c of s.variants)if(c!=id)cases=cases+`case 0x${contentHash(this.concreteType(c)).slice(0,8)}:`;return `static constexpr bool covers(std::uint32_t other){switch(other){${cases==""?"":cases+"return true;"}default:return false;}}`;
+  }
   // Identidad y nombre de cada clase, y el recorrido de un objeto por su clase (console.log, JSON).
   objectClasses():string{
     let text:string="";let branches:string="";
     for(let id:number=0;id<this.project.typeDefinitions.length;id=id+1)if(this.record(id)&&(!this.isInterface(id)||this.widened(id))){
       const cpp:string=this.concreteType(id);const known:string=this.className(id);const name:string=known.slice(known.indexOf(" ",0)+1,known.length);
-      text=text+`template<> struct ets::ir::ObjectClass<${cpp}>{static constexpr std::uint32_t id=0x${contentHash(cpp).slice(0,8)};static constexpr const char* name=${quoteCpp(name)};};\n`;branches=branches+`case ets::ir::ObjectClass<${cpp}>::id:function(object.as<${cpp}>());return;`;
+      text=text+`template<> struct ets::ir::ObjectClass<${cpp}>{static constexpr std::uint32_t id=0x${contentHash(cpp).slice(0,8)};static constexpr const char* name=${quoteCpp(name)};${this.subclassTest(id)}};\n`;branches=branches+`case ets::ir::ObjectClass<${cpp}>::id:function(object.as<${cpp}>());return;`;
     }
     return `${text}template<class F> void ets::ir::visit_object(const Ref& object,F&& function){switch(object.id()){${branches}default:break;}}`;
   }
@@ -1561,7 +1572,7 @@ if(s.methods.length!=s.methodTypes.length||!_cppLoop42Result)this.fail("Tabla de
     let dispatchKeys=new Set<string>();
     for(const d of p.dispatches) {
       const target=p.functions[d.callee];const key=`${d.interfaceType}:${d.concreteType}:${d.name}:${d.signature}`;
-      if(!this.validType(d.interfaceType)||!this.validType(d.concreteType)||!this.validType(d.signature)||d.callee<0||d.callee>=p.functions.length||!this.isInterface(d.interfaceType)||!this.shape(d.interfaceType).variants.includes(d.concreteType)||this.shape(d.signature).kind!="function"||target.parameterTypes.length!=this.shape(d.signature).arguments.length||(this.shape(target.parameterTypes[0]).kind!="ref"&&!(this.refs&&this.shape(target.parameterTypes[0]).kind=="rc"))||this.shape(target.parameterTypes[0]).arguments[0]!=d.concreteType||dispatchKeys.has(key))this.fail("Contrato de dispatch de interfaz inválido");
+      if(!this.validType(d.interfaceType)||!this.validType(d.concreteType)||!this.validType(d.signature)||d.callee<0||d.callee>=p.functions.length||!(this.isInterface(d.interfaceType)||(this.refs&&this.shape(d.interfaceType).kind=="record"))||!this.shape(d.interfaceType).variants.includes(d.concreteType)||this.shape(d.signature).kind!="function"||(target.parameterTypes.length!=this.shape(d.signature).arguments.length&&this.isInterface(d.interfaceType))||(this.shape(target.parameterTypes[0]).kind!="ref"&&!(this.refs&&this.shape(target.parameterTypes[0]).kind=="rc"))||!this.classOf(d.concreteType,this.shape(target.parameterTypes[0]).arguments[0])||dispatchKeys.has(key))this.fail("Contrato de dispatch de interfaz inválido");
       dispatchKeys.add(key);
     }
     for(const f of p.functions) {
@@ -1727,8 +1738,8 @@ return `(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}).${met
   if(base=="!Promise"){
     // Promise.all/race/any/allSettled/resolve sobre las Task del runtime.
     this.headers.add("runtime/ets_async.hpp");this.backends.libuv=true;
-    if(method=="new")return `ets::new_promise<${this.cppTypeId(this.shape(i.typeId).arguments[0])}>(${this.operand(f,i,0)})`;
-    if(method=="reject")return `ets::task_reject<${this.cppTypeId(this.shape(i.typeId).arguments[0])}>(${this.operand(f,i,0)})`;
+    if(method=="new")return `ets::new_promise<${this.cppTypeId(this.shape(i.typeId).arguments[0])}${this.project.refObjects?",ets::SharedError":""}>(${this.operand(f,i,0)})`;
+    if(method=="reject")return `ets::task_reject<${this.cppTypeId(this.shape(i.typeId).arguments[0])}${this.project.refObjects?",ets::SharedError":""}>(${this.operand(f,i,0)})`;
     if(method=="resolve")return `ets::task_resolve(${this.operand(f,i,0)})`;
     if(method=="allSettled")return `ets::task_all_settled<${this.cppTypeId(this.shape(this.shape(i.typeId).arguments[0]).arguments[0])}>(${this.operand(f,i,0)})`;
     if(method=="settle")return `ets::task_settle<${this.cppTypeId(this.shape(i.typeId).arguments[0])}>(${this.operand(f,i,0)})`;
@@ -1808,7 +1819,7 @@ return `(${receiver}).${method=="delete"?"removeKey":method}(${_cppLoop49Result.
   if(base=="array") {
     this.headers.add("runtime/ets_collections.hpp");const E=this.elementType(shape.arguments[0]);
     
-    if(method=="push")return i.operands.length==2?`([&]()->double{ets_push_vec<${E}>(${receiver},${this.operand(f,i,1)});return static_cast<double>((${receiver}).size());}())`:`ets_push_all_vec<${E}>(${receiver}${this.operandList(f,i,1)})`;
+    if(method=="push")return i.operands.length==2&&this.inner(f.values[i.operands[1]])!=input?`([&]()->double{ets_push_vec<${E}>(${receiver},${this.operand(f,i,1)});return static_cast<double>((${receiver}).size());}())`:`ets_push_all_vec<${E}>(${receiver}${this.operandList(f,i,1)})`;
     if(method=="unshift")return `ets_unshift_vec<${E}>(${receiver}${this.operandList(f,i,1)})`;
     if(method=="pop")return `ets_pop_value_vec<${E}>(${receiver})`;
     if(method=="shift")return `ets_shift_vec<${E}>(${receiver})`;
