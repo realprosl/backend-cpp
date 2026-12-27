@@ -1836,6 +1836,7 @@ return `(${receiver}).${method=="delete"?"removeKey":method}(${_cppLoop49Result.
     if(method=="reverse")return `ets_reverse_vec(${receiver})`;
     if(method=="fill")return `ets_fill_vec<${E}>(${receiver}${this.operandList(f,i,1)})`;
     if(method=="toReversed")return `ets_to_reversed_vec(${receiver})`;
+    if(method=="setLength")return `ets_set_length(${receiver}${this.operandList(f,i,1)})`;
     if(method=="splice")return `ets_splice_vec<${E}>(${receiver}${this.operandList(f,i,1)})`;
     if(method=="toSpliced")return `ets_to_spliced_vec<${E}>(${receiver}${this.operandList(f,i,1)})`;
     if(method=="keys")return `ets_keys_vec(${receiver})`;
