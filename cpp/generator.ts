@@ -384,6 +384,8 @@ this.headers.add(_cppLoop51Result?"runtime/ets_http_drogon.hpp":"runtime/ets_htt
     if(this.numeric(from)&&this.numeric(to))return `ets::ir::cast<${T}>(${value})`;
     if(a.kind=="enum")return this.convert(value,a.arguments[0],to);
     if(b.kind=="enum")return this.convert(value,from,b.arguments[0]);
+    // Iterable<T> con una lista, un Set, un Map o un string: un generador que la recorre.
+    if(b.kind=="Generator"&&a.kind!="Generator"&&b.arguments.length==1)return `ets::ir::iterate<${this.cppTypeId(b.arguments[0])}>(${this.isShared(from)?`*(${value})`:value})`;
     if(this.project.types[to]=="string"&&this.project.types[from]=="bigint")return `ets::bigint_toString(${value})`;
     if(this.project.types[to]=="string")return a.numericKind=="integer"?`std::to_string(${value})`:`ets::concat(${value})`;
     if(b.kind=="Optional"&&a.kind!="Optional")return `${T}::some(${this.convert(value,from,b.arguments[0])})`;
@@ -922,7 +924,7 @@ value=`${i.text}(${_cppLoop31Result.join(",")})`;}}break;
           const position=`v${cursor}.get()++`;const  map=shape.kind=="Map";
           value=`([&](){const auto& it=(${base}).entryAt(${position});return ${definition.text=="keys"?(map?"it.first":"it"):map?"std::make_tuple(it.first,it.second)":"it"};}())`;
         } else if(definition.text=="keys")value=`static_cast<${T}>(v${cursor}.get()++)`;
-        else if(this.project.types[this.inner(place.typeId)]=="string")value=`std::string(1,(${base}).at(v${cursor}.get()++))`;
+        else if(this.project.types[this.inner(place.typeId)]=="string")value=`ets::string_next(${base},v${cursor}.get())`;
         else {const element=`(${base}).at(v${cursor}.get()++)`;value=(["ref","constRef"].includes(this.shape(i.typeId).kind)?`std::addressof(ets::ir::read(${element}))`:this.shape(i.typeId).resource?`std::move(${element})`:element);}
         break;
       }
