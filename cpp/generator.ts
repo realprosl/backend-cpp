@@ -180,6 +180,7 @@ export class IrCppGenerator {
     if(name=="print")return `${i.text}(${A}line(${all}))`;
     if(name=="get")return `([](const ets::ir::Any& object){static ets::ir::AnySite site{${text}};return ${A}get(site,object);}(${all}))`;
     if(name=="method"||name=="methodAll"){const split:number=i.text.indexOf(" ",0);return `([&]{static ets::ir::AnySite site{${quoteCpp(i.text.slice(0,split))},${quoteCpp(i.text.slice(split+1,i.text.length))}};return ${A}${name=="method"?"send":"send_all"}(site,${all});}())`;}
+    if(name=="destructure"){const split:number=i.text.indexOf(" ",0);return `${A}destructure(${all},${quoteCpp(i.text.slice(0,split))},${quoteCpp(i.text.slice(split+1,i.text.length))})`;}
     if(name=="set")return `${A}set(${args[0]},${text},${args[1]})`;
     if(name=="call"||name=="callAll")return `${A}${name=="call"?"call":"apply"}(${text},${all})`;
     if(name=="is")return `${A}is(${args[0]},${text})`;if(name=="instance")return `${A}instance<${this.typedType(i.signature)}>(${all})`;
