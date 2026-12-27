@@ -1794,6 +1794,7 @@ return `(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}).${met
     this.headers.add("runtime/ets_async.hpp");this.backends.libuv=true;
     if(method=="new")return `ets::new_promise<${this.cppTypeId(this.shape(i.typeId).arguments[0])}${this.project.refObjects?",ets::SharedError":""}>(${this.operand(f,i,0)})`;
     if(method=="reject")return `ets::task_reject<${this.cppTypeId(this.shape(i.typeId).arguments[0])}${this.project.refObjects?",ets::SharedError":""}>(${this.operand(f,i,0)})`;
+    if(method=="resolve"&&i.operands.length==0)return "ets::task_resolve()";
     if(method=="resolve")return `ets::task_resolve(${this.operand(f,i,0)})`;
     if(method=="allSettled")return `ets::task_all_settled<${this.cppTypeId(this.shape(this.shape(i.typeId).arguments[0]).arguments[0])}>(${this.operand(f,i,0)})`;
     if(method=="settle")return `ets::task_settle<${this.cppTypeId(this.shape(i.typeId).arguments[0])}>(${this.operand(f,i,0)})`;
