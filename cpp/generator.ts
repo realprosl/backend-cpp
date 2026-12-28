@@ -84,7 +84,7 @@ export class IrCppGenerator {
   // Paso 3b: carpetas de librerías y, para separarlas, qué cabeceras usó cada
   // tipo emitido (layoutIds/layoutHeaders, paralelos a layoutOutput) y cada función.
   libraryRoots:string[];layoutIds:number[];layoutHeaders:string[][];functionHeaders:string[][];
-  constructor(project: IrProject) { this.throws=false;this.errorType=-1;for(const f of project.functions){if(f.tries.length>0)this.throws=true;for(const b of f.blocks)if(b.terminator=="throw")this.throws=true;}
+  constructor(project: IrProject) { this.throws=false;this.errorType=-1;for(const f of project.functions){if(f.tries.length>0){this.throws=true;for(const r of f.tries)for(const ins of f.blocks[r.handler].instructions)if(ins.op=="caught"&&this.errorType<0)this.errorType=ins.typeId;}for(const b of f.blocks)if(b.terminator=="throw"){this.throws=true;if(this.errorType<0)this.errorType=f.values[b.value];}}
     // reject(error) también lanza, en quien espera la promesa.
     for(const contract of project.runtimeContracts)if(contract.name=="Promise.catch"){this.throws=true;const inputs:number[]=project.typeDefinitions[contract.parameters[1]].arguments;if(inputs.length==2)this.errorType=inputs[0];}
     for(const contract of project.runtimeContracts)if(contract.name=="!Promise.reject"){this.throws=true;this.errorType=contract.parameters[0];}else if(contract.name=="!Promise.new"){const inputs:number[]=project.typeDefinitions[contract.parameters[0]].arguments;if(inputs.length==3){this.throws=true;this.errorType=project.typeDefinitions[inputs[1]].arguments[0];}}this.reachedBlocks=[];this.project=project;this.anyDeclared=[];this.dynamic=false;for(const shape of project.typeDefinitions)if(shape.kind=="any")this.dynamic=true;this.headers=new HeaderSet();this.links=[];this.backends=new RuntimeBackends();this.processIo=false;this.inlined=[];this.bridges=[];this.crossed=[];this.consuming=[];this.rangeLoops=[];this.rangeSafe=[];this.rangeKinds=new RangeTypes();this.rangeFast=-1;this.rangeTypes=false;this.cppGenerators=[];this.shared=false;this.dlExports=[];this.dlNames=[];this.layoutDone=[];this.layoutActive=[];this.layoutOutput=[];this.functionNames=[];this.typeNames=[];this.globalNames=[];this.usedNames = new Map<string,number>(); this.stableIds = new Map<string,string>();this.libraryRoots=[];this.layoutIds=[];this.layoutHeaders=[];this.functionHeaders=[];this.assignNames();for(const a of project.annotations)if(a.name=="inspected")for(let k:number=0;k+1<a.arguments.length;k=k+2)this.inspected.set(a.arguments[k],a.arguments[k+1]);for(const a of project.annotations)if(a.name=="refObjects"){this.refs=true;for(let k:number=0;k+1<a.arguments.length;k=k+2)this.classNames.set(a.arguments[k],a.arguments[k+1]);} }
@@ -670,12 +670,14 @@ const t:number=_cppLoop34Input[k];
 _cppLoop34Result.push(`${this.parameterType(t)} x${k}`);continue;
 }
 let args=_cppLoop34Result.join(",");
-        
+let selfAt:number=-1;
+for(let k:number=0;k<target.captureModes.length;k=k+1)if(target.captureModes[k]=="self"){selfAt=k;break;}
 let _cppLoop63Result:string[]=[];
-const _cppLoop63Input:number[]=i.operands;
-for(let k:number=0;k<_cppLoop63Input.length;k=k+1){
-const _:number=_cppLoop63Input[k];
-_cppLoop63Result.push(`c${k}=${target.captureModes[k]=="shared"?this.place(f,this.findDefinition(f,i.operands[k]).place)+".handle()":this.operand(f,i,k)}`);continue;
+let opAt:number=0;
+for(let k:number=0;k<target.captureModes.length;k=k+1){
+if(k==selfAt)continue;
+_cppLoop63Result.push(`c${k}=${target.captureModes[k]=="shared"?this.place(f,this.findDefinition(f,i.operands[opAt]).place)+".handle()":this.operand(f,i,opAt)}`);
+opAt=opAt+1;
 }
 const captures=_cppLoop63Result.join(",");
         // Un parámetro prestado ya es una referencia: reenviarlo con
@@ -693,7 +695,13 @@ let _cppLoop61Result:string[]=[];
 const _cppLoop61Input:number[]=target.captureTypes;
 for(let k:number=0;k<_cppLoop61Input.length;k=k+1){
 const _:number=_cppLoop61Input[k];
-_cppLoop61Result.push(`c${k}`);continue;
+_cppLoop61Result.push(k==selfAt?`std::move(c${k})`:`c${k}`);continue;
+}
+if(selfAt>=0){
+const selfParam:string=`${this.cppTypeId(target.captureTypes[selfAt])} c${selfAt}`;
+const allParams:string=args==""?selfParam:`${selfParam},${args}`;
+const lambda:string=`[${captures}](${allParams})mutable->${this.cppTypeId(target.returns)}{${this.project.types[target.returns]=="void"?"":"return "}${this.functionName(i.callee)}(${[..._cppLoop61Result,...forwarded].join(",")});}`;
+return this.refs?`${this.cppTypeId(i.typeId)}::self(${lambda})`:`ets::ir::self_fn<${this.cppTypeId(i.typeId)}>(${lambda})`;
 }
 const named:boolean=this.refs&&target.captureTypes.length==0&&!target.symbolId.includes(":closure:");return `${named?`${this.cppTypeId(i.typeId)}(`:""}[${captures}](${args})mutable->${this.cppTypeId(target.returns)}{${this.project.types[target.returns]=="void"?"":"return "}${this.functionName(i.callee)}(${[..._cppLoop61Result,...forwarded].join(",")});}${named?`,reinterpret_cast<const void*>(&${this.functionName(i.callee)}))`:""}`;}
         return "";
@@ -705,6 +713,7 @@ const named:boolean=this.refs&&target.captureTypes.length==0&&!target.symbolId.i
   directCallback(f:constRef<IrFunction>,value:number):string {
     for(const b of f.blocks)for(const i of b.instructions){
       if(i.op!="closure"||i.result!=value)continue;
+      if(this.project.functions[i.callee].captureModes.includes("self"))return "";
       for(const captured of i.operands)if(this.shape(f.values[captured]).resource||this.consuming.includes(captured))return "";
       return this.closureExpression(f,i);
     }
@@ -1828,7 +1837,15 @@ return `(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}).${met
     if(method=="resolve")return `ets::task_resolve(${this.operand(f,i,0)})`;
     if(method=="allSettled")return `ets::task_all_settled<${this.cppTypeId(this.shape(this.shape(i.typeId).arguments[0]).arguments[0])}>(${this.operand(f,i,0)})`;
     if(method=="settle")return `ets::task_settle<${this.cppTypeId(this.shape(i.typeId).arguments[0])}>(${this.operand(f,i,0)})`;
-    if(method=="any"&&this.throws)return `ets::task_any(${this.operand(f,i,0)})`;
+    if(method=="any"&&this.throws){
+      if(this.errorType>=0){
+        const errClasses:number[]=this.classesOf(this.errorType);
+        let baseErr:number=errClasses.length>0?errClasses[0]:-1;
+        for(const c of errClasses){const cs=this.shape(c);if(cs.names.includes("name")&&cs.names.includes("message")){baseErr=c;break;}}
+        if(baseErr>=0)return `ets::task_any(${this.operand(f,i,0)},[](){${this.concreteType(baseErr)} e{};e.ets_fields([&](const char* n,auto& f){using V=std::remove_cvref_t<decltype(f.get())>;if constexpr(std::is_same_v<V,std::string>)f.set(std::string(n)=="name"?std::string("AggregateError"):std::string(n)=="message"?std::string("All promises were rejected"):std::string());else f.set(V{});});return ${this.isRef(this.errorType)?`ets::ir::Ref::make(std::move(e))`:this.convert("e",baseErr,this.errorType)};})`;
+      }
+      return `ets::task_any(${this.operand(f,i,0)})`;
+    }
     if(method=="all"&&this.dynamic&&this.shape(this.shape(i.typeId).arguments[0]).kind=="any"){this.headers.add("runtime/ets_any_async.hpp");return `ets::ir::any_listed(ets::task_all(${this.operand(f,i,0)}))`;}
     return `ets::${method=="all"?"task_all":"task_race"}(${this.operand(f,i,0)})`;
   }
