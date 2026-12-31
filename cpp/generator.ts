@@ -2035,6 +2035,14 @@ return `ets_concat_vec<${E}>({${_cppLoop38Result.join(",")}})`;}
   dlReturn(id:number):boolean{const t:string=this.project.types[id];if(t=="void"||this.dlScalar(id))return true;if(!t.startsWith("Result<")||!t.endsWith(",string>"))return false;const inner:string=t.substring(7,t.length-8);return inner=="void"||this.dlElement(inner)||(inner.endsWith("[]")&&this.dlElement(inner.substring(0,inner.length-2)));}
   // Una función C por cada @dlexport: int nombre(int argc,const char* const* argv,char** result,char** error).
   // 0 = bien (result: texto reservado con malloc), 1 = error (error: texto). Se libera con ets_dl_free.
+  validDlExport(name:string):boolean{
+    if(name==""||name=="main"||name.startsWith("ets_"))return false;
+    const c0:number=name.charCodeAt(0);
+    if(!((c0>=65&&c0<=90)||(c0>=97&&c0<=122)||c0==95))return false;
+    for(let i:number=1;i<name.length;i=i+1){const c:number=name.charCodeAt(i);if(!((c>=65&&c<=90)||(c>=97&&c<=122)||(c>=48&&c<=57)||c==95))return false;}
+    if(["alignas","alignof","and","asm","auto","bool","break","case","catch","char","class","const","constexpr","continue","default","delete","do","double","else","enum","extern","false","float","for","friend","goto","if","inline","int","long","mutable","namespace","new","noexcept","nullptr","operator","or","private","protected","public","register","return","short","signed","sizeof","static","struct","switch","template","this","throw","true","try","typedef","typeid","typename","union","unsigned","using","virtual","void","volatile","while"].includes(name))return false;
+    return true;
+  }
   dlWrappers():string{
     let out:string="";let table:string="";
     for(let i:number=0;i<this.dlExports.length;i=i+1){
@@ -2042,17 +2050,17 @@ return `ets_concat_vec<${E}>({${_cppLoop38Result.join(",")}})`;}
       const n:number=f.parameterTypes.length;let body:string="";let args:string="";let sig:string="";
       for(let p:number=0;p<n;p=p+1){
         const t:string=this.cppTypeId(f.parameterTypes[p]);
-        body=body+`${t} a${p}{};if(!ets_dl_arg(argv[${p}],a${p}))return ets_dl_fail(error,"${name}: argumento ${p} no valido");`;
+        body=body+`${t} a${p}{};if(!ets_dl_arg(argv[${p}],a${p}))return ets_dl_fail(error,${quoteCpp(name+": argumento "+numberToString(p)+" no valido")});`;
         args=args+(p>0?",":"")+`std::move(a${p})`;sig=sig+(p>0?",":"")+this.project.types[f.parameterTypes[p]];
       }
       const call:string=`${this.functionName(k)}(${args})`;
-      const head:string=`if(argc!=${n})return ets_dl_fail(error,"${name}: se esperaban ${n} argumentos");`;
+      const head:string=`if(argc!=${n})return ets_dl_fail(error,${quoteCpp(name+": se esperaban "+numberToString(n)+" argumentos")});`;
       const tail:string=this.project.types[f.returns]=="void"?`${call};return ets_dl_finish(std::string(),result,error);`:`return ets_dl_finish(${call},result,error);`;
       out=out+`extern "C" __attribute__((visibility("default"))) int ${name}(int argc,const char* const* argv,char** result,char** error){${head}${body}${tail}}\n`;
-      table=table+(i>0?"\\n":"")+`${name}(${sig}):${this.project.types[f.returns]}`;
+      table=table+(i>0?"\n":"")+`${name}(${sig}):${this.project.types[f.returns]}`;
     }
     out=out+`extern "C" __attribute__((visibility("default"))) void ets_dl_free(char* p){std::free(p);}\n`;
-    out=out+`extern "C" __attribute__((visibility("default"))) const char* ets_dl_exports(void){return "${table}";}\n`;
+    out=out+`extern "C" __attribute__((visibility("default"))) const char* ets_dl_exports(void){return ${quoteCpp(table)};}\n`;
     return out;
   }
  validateAnnotations():void {
@@ -2065,6 +2073,7 @@ return `ets_concat_vec<${E}>({${_cppLoop38Result.join(",")}})`;}
    if(a.name=="include"){if(a.arguments.length!=1||!validHeader(a.arguments[0]))this.fail("@include: ruta inválida",a.source);this.headers.add(a.arguments[0]);}
    if(a.name=="dlexport"){
     if(a.arguments.length!=1)this.fail("@dlexport requiere un único nombre de símbolo",a.source);
+    if(!this.validDlExport(a.arguments[0]))this.fail("@dlexport: nombre de símbolo inválido "+a.arguments[0],a.source);
     let found:boolean=false;
     for(let k:number=0;k<this.project.functions.length;k=k+1){
      const f:rc<IrFunction>=this.project.functions[k];
