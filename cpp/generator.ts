@@ -783,13 +783,13 @@ return [..._cppLoop67Result,..._cppLoop28Result].join("\n");}}
       case "own": if(this.refs&&this.isShared(i.typeId)){value=this.isRef(i.typeId)?(this.isInterface(f.values[i.operands[0]])?`ets::ir::own_object(${this.operand(f,i,0)})`:`ets::ir::Ref::make<${this.concreteType(f.values[i.operands[0]])}>(${this.operand(f,i,0)})`):`${T}::make(${this.operand(f,i,0)})`;break;}
         value=["rc","constRc"].includes(this.shape(i.typeId).kind)&&this.isInterface(this.shape(i.typeId).arguments[0])?`${T}::own(${this.operand(f,i,0)})`:`std::${["rc","constRc"].includes(this.shape(i.typeId).kind)?"make_shared":"make_unique"}<${this.cppTypeId(this.shape(i.typeId).arguments[0])}>(${this.operand(f,i,0)})`;break;
       case "convert": value=this.convert(this.operand(f,i,0),f.values[i.operands[0]],i.typeId);break;
-      case "unary": value=(i.text=="-"&&this.shape(i.typeId).numericKind=="integer"?`ets::ir::sub<${T}>(0,${this.operand(f,i,0)})`:i.text=="~"?`static_cast<${T}>(~static_cast<${this.shape(i.typeId).numericKind=="float"?"std::int64_t":T}>(${this.operand(f,i,0)}))`:`(${i.text}${this.operand(f,i,0)})`);break;
+      case "unary": value=(i.text=="-"&&this.shape(i.typeId).numericKind=="integer"?`ets::ir::sub<${T}>(0,${this.operand(f,i,0)})`:i.text=="~"?`ets::ir::bitNot<${T}>(${this.operand(f,i,0)})`:`(${i.text}${this.operand(f,i,0)})`);break;
       case "binary": {
         
         if(i.text=="**"&&this.project.types[i.typeId]=="bigint")value=`ets::bigint_pow(${this.operand(f,i,0)},${this.operand(f,i,1)})`;
         else if(i.names.length==1&&i.names[0]=="saturating"&&this.project.types[i.typeId]=="i64"&&(i.text=="+"||i.text=="-"||i.text=="*"))value=`ets::ir::sat_${binaryHelper(i.text)}(${this.operand(f,i,0)},${this.operand(f,i,1)})`;
         else if(binaryHelper(i.text)!=""&&this.numeric(i.typeId))value=`ets::ir::${binaryHelper(i.text)}<${T}>(${this.operand(f,i,0)},${this.operand(f,i,1)})`;
-        else if(["&","|","^"].includes(i.text))value=`static_cast<${T}>(static_cast<std::int64_t>(${this.operand(f,i,0)})${i.text}static_cast<std::int64_t>(${this.operand(f,i,1)}))`;
+        else if(["&","|","^"].includes(i.text))value=`ets::ir::${i.text=="&"?"bitAnd":i.text=="|"?"bitOr":"bitXor"}<${T}>(${this.operand(f,i,0)},${this.operand(f,i,1)})`;
         else value=`(${this.operand(f,i,0)} ${i.text} ${this.operand(f,i,1)})`;break;
       }
       case "aggregate": {
@@ -1576,6 +1576,51 @@ ${[...locals,...values,...awaited,...initialize,this.neverSuspends(f)?"if(false)
   }
   // Un registro recién hecho de la interfaz, como interfaz.
   wrapOwn(id:number,value:string):string { return `${this.typeName(id)}{${this.interfaceVariant(id)}{std::in_place_index<${arrayIndex(this.shape(id).variants,id)}>,${value}}}`; }
+  selfDestructor(id:number,inherited:number):string {
+    const s=this.shape(id);const name:string=this.typeName(id);
+    let uniqueFields:number[]=[];let uniqueOpt:boolean[]=[];let sharedFields:number[]=[];let sharedOpt:boolean[]=[];
+    for(let k:number=inherited;k<s.fields.length;k=k+1){
+      const fs=this.shape(s.fields[k]);
+      if(fs.kind=="ptr"&&fs.arguments.length==1&&fs.arguments[0]==id){uniqueFields.push(k);uniqueOpt.push(false);}
+      else if(fs.kind=="Optional"&&fs.arguments.length==1){
+        const inner=this.shape(fs.arguments[0]);
+        if(inner.kind=="ptr"&&inner.arguments.length==1&&inner.arguments[0]==id){uniqueFields.push(k);uniqueOpt.push(true);}
+        else if(inner.kind=="rc"&&inner.arguments.length==1&&inner.arguments[0]==id){sharedFields.push(k);sharedOpt.push(true);}
+      }
+      else if(fs.kind=="rc"&&fs.arguments.length==1&&fs.arguments[0]==id){sharedFields.push(k);sharedOpt.push(false);}
+    }
+    if(uniqueFields.length==0&&sharedFields.length==0)return "";
+    let body:string="";
+    if(uniqueFields.length>0){
+      let pushBody:string="";let calls:string="";
+      for(let j:number=0;j<uniqueFields.length;j=j+1){
+        const field:string="f"+numberToString(uniqueFields[j]);
+        if(uniqueOpt[j]){
+          pushBody=pushBody+"if(n."+field+".value&&n."+field+".get().isPresent())take(n."+field+".get().value());";
+          calls=calls+"if("+field+".value&&"+field+".get().isPresent())ets::ir::drain_self_unique<"+name+">("+field+".get().value(),_u);";
+        }else{
+          pushBody=pushBody+"if(n."+field+".value)take(n."+field+".get());";
+          calls=calls+"if("+field+".value)ets::ir::drain_self_unique<"+name+">("+field+".get(),_u);";
+        }
+      }
+      body=body+`auto _u=[](${name}& n,auto&& take){${pushBody}};${calls}`;
+    }
+    if(sharedFields.length>0){
+      let pushBody:string="";let calls:string="";
+      for(let j:number=0;j<sharedFields.length;j=j+1){
+        const field:string="f"+numberToString(sharedFields[j]);
+        if(sharedOpt[j]){
+          pushBody=pushBody+"if(n."+field+".value&&n."+field+".get().isPresent())take(n."+field+".get().value());";
+          calls=calls+"if("+field+".value&&"+field+".get().isPresent())ets::ir::drain_self_shared<"+name+">("+field+".get().value(),_s);";
+        }else{
+          pushBody=pushBody+"if(n."+field+".value)take(n."+field+".get());";
+          calls=calls+"if("+field+".value)ets::ir::drain_self_shared<"+name+">("+field+".get(),_s);";
+        }
+      }
+      body=body+`auto _s=[](${name}& n,auto&& take){${pushBody}};${calls}`;
+    }
+    return `${name}()=default;${name}(const ${name}&)=default;${name}(${name}&&)=default;${name}& operator=(const ${name}&)=default;${name}& operator=(${name}&&)=default;~${name}(){${body}}`;
+  }
   layoutEmit(id:number):void {
     if(this.layoutDone.includes(id))return;
     if(this.layoutActive.includes(id))this.fail("Ciclo de layout por valor en tipos IR");
@@ -1596,7 +1641,7 @@ _cppLoop36Result.push(`ets::ir::Field<${this.cppTypeId(t)}> f${k};`);continue;
 let visits:string[]=[];
 for(let k:number=0;k<s.fields.length;k=k+1)if(k>=s.names.length||!s.names[k].startsWith("__priv_"))visits.push("f("+quoteCpp(k<s.names.length?s.names[k]:"f"+k)+",f"+k+");");
 const fieldsVisitor="template<class F>void ets_fields(F&& f){"+visits.join("")+"}template<class F>void ets_fields(F&& f)const{"+visits.join("")+"}";
-const text=`struct ${this.typeName(id)}${base>=0?`:${this.typeName(base)}`:""}{${_cppLoop36Result.join("")}${fieldsVisitor}${this.typedFields(id)}${this.inspectedMembers(id)}bool operator==(const ${this.typeName(id)}&)const=default;};`;this.layoutOutput.push(text);}
+const text=`struct ${this.typeName(id)}${base>=0?`:${this.typeName(base)}`:""}{${_cppLoop36Result.join("")}${fieldsVisitor}${this.typedFields(id)}${this.inspectedMembers(id)}${this.selfDestructor(id,inherited)}bool operator==(const ${this.typeName(id)}&)const=default;};`;this.layoutOutput.push(text);}
     else{for(const a of this.choices(id))this.layoutDependency(a);
 let _cppLoop65Result:string[]=[];
 const _cppLoop65Input:number[]=this.choices(id);
