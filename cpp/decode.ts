@@ -190,7 +190,7 @@ function wireSource(cursor:ref<WireCursor>,text:constRef<string>):rc<IrSource>{
  const value:JsonValue=JSON.parseValue(raw);const made:rc<IrSource>=decodeIrSource(value);cursor.sources.set(raw,made);return made;
 }
 function wirePlace(cursor:ref<WireCursor>,text:constRef<string>):rc<IrPlace>{
- let decoded:rc<IrPlace>=new IrPlace("",0,0,false,new IrSource("","","",-1,0,0));decoded.kind="";decoded.base=0;decoded.index=0;decoded.field=0;
+ let decoded:rc<IrPlace>=new IrPlace("",0,0,false,new IrSource("","","",-1,0,0));decoded.kind="";decoded.base=-1;decoded.index=-1;decoded.field=-1;decoded.global=-1;
  cursor.expect(text,"{");if(cursor.take(text,"}"))return decoded;
  while(true){
   const key:string=wireText(cursor,text);cursor.expect(text,":");
@@ -210,7 +210,7 @@ function wirePlace(cursor:ref<WireCursor>,text:constRef<string>):rc<IrPlace>{
  }return decoded;
 }
 function wireInstruction(cursor:ref<WireCursor>,text:constRef<string>,unknown:rc<IrSource>):rc<IrInstruction>{
- let decoded:rc<IrInstruction>=new IrInstruction("",0,0,unknown);decoded.continuation=0;decoded.lease=0;decoded.contract=0;decoded.signature=0;decoded.place=0;decoded.callee=0;
+ let decoded:rc<IrInstruction>=new IrInstruction("",0,0,unknown);decoded.continuation=-1;decoded.lease=-1;decoded.contract=-1;decoded.signature=-1;decoded.place=-1;decoded.callee=-1;
  cursor.expect(text,"{");if(cursor.take(text,"}"))return decoded;
  while(true){
   const key:string=wireText(cursor,text);cursor.expect(text,":");
@@ -233,7 +233,7 @@ function wireInstruction(cursor:ref<WireCursor>,text:constRef<string>,unknown:rc
  }return decoded;
 }
 function wireBlock(cursor:ref<WireCursor>,text:constRef<string>,unknown:rc<IrSource>):rc<IrBlock>{
- let decoded:rc<IrBlock>=new IrBlock(unknown);decoded.value=0;
+ let decoded:rc<IrBlock>=new IrBlock(unknown);decoded.value=-1;
  cursor.expect(text,"{");if(cursor.take(text,"}"))return decoded;
  while(true){
   const key:string=wireText(cursor,text);cursor.expect(text,":");
@@ -257,7 +257,7 @@ function wireLease(cursor:ref<WireCursor>,text:constRef<string>):IrLease{
  }return decoded;
 }
 function wireFunction(cursor:ref<WireCursor>,text:constRef<string>,unknown:rc<IrSource>):rc<IrFunction>{
- let decoded:rc<IrFunction>=new IrFunction("","",0,unknown);decoded.receiverType=0;decoded.bodyReturns=0;
+ let decoded:rc<IrFunction>=new IrFunction("","",0,unknown);decoded.receiverType=-1;decoded.bodyReturns=-1;
  cursor.expect(text,"{");if(cursor.take(text,"}"))return decoded;
  while(true){
   const key:string=wireText(cursor,text);cursor.expect(text,":");
@@ -360,6 +360,8 @@ export function parseIrProject(text:string):IrProject{
   else if(key=="entry"){project.entry=scalarNumber(cursor,text);}
   else if(key=="diagnostics"){project.diagnostics=streamIrIssueArray(cursor,text);sawDiagnostics=true;}
   else if(key=="success"){project.success=scalarBool(cursor,text);}
+  else if(key=="nulls"){project.nulls=scalarBool(cursor,text);}
+  else if(key=="refObjects"){project.refObjects=scalarBool(cursor,text);}
   else cursor.read(text);
   if(cursor.take(text,"}"))break;cursor.expect(text,",");
  }

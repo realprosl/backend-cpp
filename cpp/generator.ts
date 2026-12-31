@@ -1307,7 +1307,7 @@ const matches=_cppLoop15Result;
   uncaught():string{
     if(!this.throws||this.errorType<0)return "";const names:string[]=this.shape(this.errorType).names;let shown:string="";
     for(const name of ["name","message"]){const at:number=arrayIndex(names,name);if(at>=0)shown=shown+(shown==""?"":"+std::string(\": \")+")+`std::string(${this.field("error",this.errorType,at)}.get())`;}
-    return `\n#include <exception>\n[[noreturn]] static void ets_uncaught(){auto current=std::current_exception();if(!current)std::abort();std::cout.flush();try{std::rethrow_exception(current);}${this.project.refObjects?`catch(const ets::ir::Ref& error){std::cerr<<"Uncaught "<<ets::uncaught_text(error)<<std::endl;}`:`catch(const ${this.cppTypeId(this.errorType)}& error){std::cerr<<"Uncaught "<<${shown==""?"\"Error\"":shown}<<std::endl;}`}catch(const std::exception& error){std::cerr<<"Uncaught "<<error.what()<<std::endl;}catch(...){std::abort();}exitProcess(1);}\n`;
+    return `\n#include <exception>\n[[noreturn]] static void ets_uncaught(){auto current=std::current_exception();if(!current)std::abort();std::cout.flush();try{std::rethrow_exception(current);}${this.refs?`catch(const ets::ir::Ref& error){std::cerr<<"Uncaught "<<ets::uncaught_text(error)<<std::endl;}`:`catch(const ${this.cppTypeId(this.errorType)}& error){std::cerr<<"Uncaught "<<${shown==""?"\"Error\"":shown}<<std::endl;}`}catch(const std::exception& error){std::cerr<<"Uncaught "<<error.what()<<std::endl;}catch(...){std::abort();}exitProcess(1);}\n`;
   }
   insideTry(f:constRef<IrFunction>,region:number,outer:number):boolean{let at:number=region;while(at>=0&&at!=outer)at=f.tries[at].parent;return at==outer;}
   caughtType(f:constRef<IrFunction>,region:number):number{for(const i of f.blocks[f.tries[region].handler].instructions)if(i.op=="caught"&&i.text==numberToString(region))return i.typeId;this.fail("Región try sin su error",f.source);return -1;}
@@ -1581,13 +1581,13 @@ ${[...locals,...values,...awaited,...initialize,this.neverSuspends(f)?"if(false)
     let uniqueFields:number[]=[];let uniqueOpt:boolean[]=[];let sharedFields:number[]=[];let sharedOpt:boolean[]=[];
     for(let k:number=inherited;k<s.fields.length;k=k+1){
       const fs=this.shape(s.fields[k]);
-      if(fs.kind=="ptr"&&fs.arguments.length==1&&fs.arguments[0]==id){uniqueFields.push(k);uniqueOpt.push(false);}
+      if((fs.kind=="ptr"||fs.kind=="constPtr")&&fs.arguments.length==1&&fs.arguments[0]==id){uniqueFields.push(k);uniqueOpt.push(false);}
       else if(fs.kind=="Optional"&&fs.arguments.length==1){
         const inner=this.shape(fs.arguments[0]);
-        if(inner.kind=="ptr"&&inner.arguments.length==1&&inner.arguments[0]==id){uniqueFields.push(k);uniqueOpt.push(true);}
-        else if(!this.refs&&inner.kind=="rc"&&inner.arguments.length==1&&inner.arguments[0]==id){sharedFields.push(k);sharedOpt.push(true);}
+        if((inner.kind=="ptr"||inner.kind=="constPtr")&&inner.arguments.length==1&&inner.arguments[0]==id){uniqueFields.push(k);uniqueOpt.push(true);}
+        else if(!this.refs&&(inner.kind=="rc"||inner.kind=="constRc")&&inner.arguments.length==1&&inner.arguments[0]==id){sharedFields.push(k);sharedOpt.push(true);}
       }
-      else if(!this.refs&&fs.kind=="rc"&&fs.arguments.length==1&&fs.arguments[0]==id){sharedFields.push(k);sharedOpt.push(false);}
+      else if(!this.refs&&(fs.kind=="rc"||fs.kind=="constRc")&&fs.arguments.length==1&&fs.arguments[0]==id){sharedFields.push(k);sharedOpt.push(false);}
     }
     if(uniqueFields.length==0&&sharedFields.length==0)return "";
     let body:string="";
@@ -1876,8 +1876,8 @@ return `(${this.deref(this.operand(f,i,0,false),f.values[i.operands[0]])}).${met
   if(base=="!Promise"){
     // Promise.all/race/any/allSettled/resolve sobre las Task del runtime.
     this.headers.add("runtime/ets_async.hpp");this.backends.libuv=true;
-    if(method=="new")return `ets::new_promise<${this.cppTypeId(this.shape(i.typeId).arguments[0])}${this.project.refObjects?",ets::SharedError":""}>(${this.operand(f,i,0)})`;
-    if(method=="reject")return `ets::task_reject<${this.cppTypeId(this.shape(i.typeId).arguments[0])}${this.project.refObjects?",ets::SharedError":""}>(${this.operand(f,i,0)})`;
+    if(method=="new")return `ets::new_promise<${this.cppTypeId(this.shape(i.typeId).arguments[0])}${this.refs?",ets::SharedError":""}>(${this.operand(f,i,0)})`;
+    if(method=="reject")return `ets::task_reject<${this.cppTypeId(this.shape(i.typeId).arguments[0])}${this.refs?",ets::SharedError":""}>(${this.operand(f,i,0)})`;
     if(method=="resolve"&&i.operands.length==0)return "ets::task_resolve()";
     if(method=="resolve")return `ets::task_resolve(${this.operand(f,i,0)})`;
     if(method=="allSettled")return `ets::task_all_settled<${this.cppTypeId(this.shape(this.shape(i.typeId).arguments[0]).arguments[0])}>(${this.operand(f,i,0)})`;
