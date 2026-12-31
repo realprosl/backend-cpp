@@ -1585,9 +1585,9 @@ ${[...locals,...values,...awaited,...initialize,this.neverSuspends(f)?"if(false)
       else if(fs.kind=="Optional"&&fs.arguments.length==1){
         const inner=this.shape(fs.arguments[0]);
         if(inner.kind=="ptr"&&inner.arguments.length==1&&inner.arguments[0]==id){uniqueFields.push(k);uniqueOpt.push(true);}
-        else if(inner.kind=="rc"&&inner.arguments.length==1&&inner.arguments[0]==id){sharedFields.push(k);sharedOpt.push(true);}
+        else if(!this.refs&&inner.kind=="rc"&&inner.arguments.length==1&&inner.arguments[0]==id){sharedFields.push(k);sharedOpt.push(true);}
       }
-      else if(fs.kind=="rc"&&fs.arguments.length==1&&fs.arguments[0]==id){sharedFields.push(k);sharedOpt.push(false);}
+      else if(!this.refs&&fs.kind=="rc"&&fs.arguments.length==1&&fs.arguments[0]==id){sharedFields.push(k);sharedOpt.push(false);}
     }
     if(uniqueFields.length==0&&sharedFields.length==0)return "";
     let body:string="";
